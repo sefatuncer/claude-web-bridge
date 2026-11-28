@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - for abstracts and metadata of paywalled papers, journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore) and paper PDFs, including open-access copies of paywalled papers.
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - for abstracts and metadata of paywalled papers, journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore), journal author guidelines (Guide for Authors, submission rules, yazım kuralları) and paper PDFs, including open-access copies of paywalled papers.
 ---
 
 # Web bridge
@@ -48,6 +48,10 @@ For JCR, Web of Science, Scopus and search forms:
 3. Use `web_type(ref, text, submit: true)` and `web_click(ref)`.
 
 Refs change after every navigation. Take a new snapshot before reusing one.
+
+## Author guidelines
+
+`journal_guide(ISSN, title or journal URL)` finds and reads a journal's Guide for Authors, Submission guidelines or DergiPark "Yazım kuralları". Use it for questions about word limits, structure, reference style, templates, APCs and submission rules. The guide comes in chunks; continue with `web_read(url, offset)` or Read the saved file. Quote the rules from the guide, not from memory.
 
 ## Journal metrics
 

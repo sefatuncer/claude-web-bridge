@@ -18,9 +18,10 @@ import { downloadFile } from './download.js';
 import { takeSnapshot, refLocator } from './snapshot.js';
 import { journalMetrics } from './metrics.js';
 import { paperInfo } from './paper.js';
+import { findGuide } from './guide.js';
 import { log } from './log.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const cache = new Map();
 
 function text(s) {
@@ -96,6 +97,7 @@ async function webRead({ url, mode = 'auto', extract = 'article', offset = 0, ma
     const ex = extractPage(await p.content(), finalUrl, extract);
     const entry = { finalUrl, title: ex.title, method: 'bridge browser (current tab)', status: null, meta: ex.meta, paywall: ex.paywallHints, markdown: ex.markdown, usedMode: ex.usedMode };
     entry.file = savePage(finalUrl + '|' + extract, ex.markdown);
+    cache.set(`${finalUrl}|${extract}`, entry); // later chunks: web_read(url=finalUrl, offset)
     log('web_read', finalUrl, { method: 'current-tab', ms: Date.now() - t0 });
     return text(formatRead(entry, offset, maxChars));
   }
@@ -418,6 +420,32 @@ server.registerTool(
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   wrap('paper_info', async (args) => text(await paperInfo(args)))
+);
+
+server.registerTool(
+  'journal_guide',
+  {
+    title: 'Journal author guidelines',
+    description:
+      'Find and read a journal\'s author guidelines (Guide for Authors, Submission guidelines, Instructions for ' +
+      'authors, DergiPark "Yazım kuralları"): word limits, structure, reference style, templates, APC and policies. ' +
+      'Give an ISSN, a title or the journal page URL. Uses known publisher URL patterns (Elsevier, Springer, MDPI, ' +
+      'Taylor & Francis, Wiley, SAGE, Frontiers, OUP, DergiPark) and otherwise the matching link on the journal page. ' +
+      'Returns the guide as Markdown in chunks; continue with web_read(url, offset).',
+    inputSchema: {
+      journal: z.string().describe('ISSN, journal title, or journal page URL'),
+      homepage: z.string().optional().describe('journal page URL, if the title lookup picks the wrong site'),
+      offset: z.number().int().min(0).optional(),
+      max_chars: z.number().int().optional(),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  wrap('journal_guide', async ({ journal, homepage, offset = 0, max_chars }) => {
+    const found = await findGuide({ journal, homepage });
+    const res = await webRead({ offset, max_chars, extract: 'article' });
+    const head = `Author guidelines${found.journal ? ` for ${found.journal}` : ''}: ${found.url} (found via ${found.how})\n`;
+    return text(head + res.content[0].text);
+  })
 );
 
 server.registerTool(

@@ -67,6 +67,7 @@ The first time a page needs the browser, a Chrome window opens and minimizes its
 | `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
 | `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PMC, repositories) and tells you which version you got. |
 | `journal_metrics` | Collects free journal metrics: Web of Science index, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
+| `journal_guide` | Finds and reads a journal's Guide for Authors. Works for Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and for others through the link on the journal page. |
 | `web_open` | Brings the window to the front so you can log in or pass a check. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR or Scopus. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
@@ -97,7 +98,7 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
 
-Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, kurumsal depo) o indirilir.
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, kurumsal depo) o indirilir. Dergilerin yazar kılavuzlarını (Guide for Authors, DergiPark yazım kuralları) ve yayıncının yazdığı etki faktörünü de bulup okur.
 
 Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...` ile ajanınıza ekleyin. Kurum girişinizi köprü penceresinde bir kez kendiniz yaparsınız. Ajan şifre yazmaz; doğrulama kutucuklarını siz tıklarsınız. Korsan siteler, Google Scholar ve SSRN kapalıdır. Makaleler tek tek indirilir.
 
