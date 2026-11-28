@@ -1,0 +1,151 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import { STATE_FILE } from './config.js';
+
+// ---------------------------------------------------------------------------
+// Blocked sources: pirate libraries, and Google Scholar and SSRN, whose terms
+// forbid automated access. Not a security boundary: a guard so no agent uses
+// the bridge for them by accident.
+// ---------------------------------------------------------------------------
+
+const PIRATE_LABEL = /^(sci-?hub[\w-]*|sci-net|libgen[\w-]*|annas-archive[\w-]*|z-lib[\w-]*|zlibrary[\w-]*|z-library[\w-]*|1lib[\w-]*|b-ok[\w-]*|booksc[\w-]*|singlelogin[\w-]*|libstc[\w-]*)$/i;
+const PIRATE_SUFFIXES = ['library.lol', 'gen.lib.rus.ec'];
+const LEGIT_EXCEPTIONS = ['copernicus.eu']; // scihub.copernicus.eu is ESA satellite data
+
+export function blockReason(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return 'not a valid URL';
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return `protocol ${u.protocol} is not allowed`;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+
+  if (isPrivateHost(host)) return 'local and private network addresses are not allowed';
+
+  const labels = host.split('.');
+  if (!LEGIT_EXCEPTIONS.some((s) => host === s || host.endsWith('.' + s))) {
+    if (labels.some((l) => PIRATE_LABEL.test(l)) || PIRATE_SUFFIXES.some((s) => host === s || host.endsWith('.' + s))) {
+      return 'pirate library (Sci-Hub, LibGen, Anna\'s Archive, Z-Library and mirrors) - blocked by the bridge policy';
+    }
+  }
+  if (labels[0] === 'scholar' && labels.includes('google')) return 'Google Scholar - automated access violates its terms; blocked by the bridge policy';
+  if (host.endsWith('scholar.googleusercontent.com')) return 'Google Scholar cache - blocked by the bridge policy';
+  if (host === 'ssrn.com' || host.endsWith('.ssrn.com')) return 'SSRN - automated access violates its terms; blocked by the bridge policy';
+  return null;
+}
+
+function isPrivateHost(host) {
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  const h = host.replace(/^\[|\]$/g, '');
+  if (net.isIPv4(h)) {
+    const [a, b] = h.split('.').map(Number);
+    return a === 127 || a === 10 || a === 0 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+  }
+  if (net.isIPv6(h)) {
+    const x = h.toLowerCase();
+    return x === '::1' || x === '::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe80') || x.startsWith('::ffff:127.');
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Sites where the plain HTTP path is pointless: they need the user's session
+// (institutional access) or a real browser (JavaScript, bot protection).
+// ---------------------------------------------------------------------------
+
+const BROWSER_FIRST = [
+  'sciencedirect.com', 'elsevier.com', 'cell.com', 'thelancet.com',
+  'ieeexplore.ieee.org', 'dl.acm.org', 'link.springer.com', 'springer.com', 'nature.com',
+  'onlinelibrary.wiley.com', 'wiley.com', 'tandfonline.com', 'journals.sagepub.com', 'jstor.org',
+  'cambridge.org', 'academic.oup.com', 'emerald.com', 'degruyter.com', 'iopscience.iop.org',
+  'pubs.acs.org', 'pubs.rsc.org', 'pubs.aip.org', 'journals.aps.org', 'science.org', 'pnas.org',
+  'mdpi.com', 'frontiersin.org', 'researchgate.net', 'dergipark.org.tr', 'proquest.com', 'ebsco.com',
+  'webofscience.com', 'clarivate.com', 'scopus.com', 'scimagojr.com', 'worldscientific.com',
+  'inderscience.com', 'igi-global.com', 'informs.org', 'aeaweb.org', 'usenix.org',
+];
+
+export function prefersBrowser(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (/(^|\.)(ezproxy|proxy|openathens|shibboleth)[\w-]*\./.test(host)) return true;
+    return BROWSER_FIRST.some((d) => host === d || host.endsWith('.' + d));
+  } catch {
+    return false;
+  }
+}
+
+export function isPublisherHost(url) {
+  return prefersBrowser(url);
+}
+
+// ---------------------------------------------------------------------------
+// Input normalisation: URL, DOI ("10.x/y", "doi:10.x/y", "doi.org/10.x/y").
+// ---------------------------------------------------------------------------
+
+export function normalizeTarget(input) {
+  let s = String(input || '').trim();
+  if (!s) throw new Error('empty URL');
+  s = s.replace(/^doi:\s*/i, '');
+  if (/^10\.\d{4,9}\/\S+$/.test(s)) return 'https://doi.org/' + s;
+  if (/^(dx\.)?doi\.org\//i.test(s)) return 'https://' + s;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  return new URL(s).toString();
+}
+
+// ---------------------------------------------------------------------------
+// Pacing. Publisher licences forbid bulk or systematic downloading, so the
+// bridge works one item at a time at a human pace, with an hourly cap.
+// ---------------------------------------------------------------------------
+
+const lastHit = new Map();
+
+export async function pace(url) {
+  const host = new URL(url).hostname;
+  const gap = isPublisherHost(url) ? 4000 : 1500;
+  const wait = (lastHit.get(host) || 0) + gap - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastHit.set(host, Date.now());
+}
+
+export const DOWNLOAD_CAP_PER_HOST_HOUR = Number(process.env.WEB_BRIDGE_HOST_CAP || 20);
+export const DOWNLOAD_CAP_TOTAL_HOUR = Number(process.env.WEB_BRIDGE_TOTAL_CAP || 60);
+
+function readState() {
+  try {
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+  } catch {
+    return { downloads: [] };
+  }
+}
+
+export function checkDownloadQuota(url) {
+  const host = new URL(url).hostname;
+  const since = Date.now() - 3600_000;
+  const recent = (readState().downloads || []).filter((d) => d.t > since);
+  const hostCount = recent.filter((d) => d.host === host).length;
+  if (hostCount >= DOWNLOAD_CAP_PER_HOST_HOUR) {
+    return `hourly download cap for ${host} reached (${DOWNLOAD_CAP_PER_HOST_HOUR}). Publisher licences forbid bulk downloading; wait or ask the user.`;
+  }
+  if (recent.length >= DOWNLOAD_CAP_TOTAL_HOUR) {
+    return `hourly total download cap reached (${DOWNLOAD_CAP_TOTAL_HOUR}); wait or ask the user.`;
+  }
+  return null;
+}
+
+export function recordDownload(url) {
+  const state = readState();
+  const since = Date.now() - 24 * 3600_000;
+  state.downloads = (state.downloads || []).filter((d) => d.t > since);
+  state.downloads.push({ t: Date.now(), host: new URL(url).hostname });
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state));
+}
+
+export function quotaSummary() {
+  const since = Date.now() - 3600_000;
+  const recent = (readState().downloads || []).filter((d) => d.t > since);
+  const byHost = {};
+  for (const d of recent) byHost[d.host] = (byHost[d.host] || 0) + 1;
+  return { lastHour: recent.length, byHost };
+}

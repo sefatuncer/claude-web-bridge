@@ -1,0 +1,201 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { DEFAULT_DOWNLOAD_DIR } from './config.js';
+import { normalizeTarget, prefersBrowser, checkDownloadQuota, recordDownload, pace, blockReason } from './policy.js';
+import { directFetch, isPdf } from './fetcher.js';
+import { getPage, navigate, captureDownload, assertAllowed, detectChallenge } from './browser.js';
+import { readCitationMeta, paywallHints } from './extract.js';
+import { log } from './log.js';
+
+function safeName(s) {
+  return String(s)
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+function uniquePath(dir, name) {
+  const ext = path.extname(name);
+  const base = name.slice(0, name.length - ext.length);
+  let p = path.join(dir, name);
+  for (let i = 1; fs.existsSync(p); i++) p = path.join(dir, `${base}-${i}${ext}`);
+  return p;
+}
+
+function chooseName({ filename, info, url, suggested, expectPdf }) {
+  let name =
+    filename ||
+    (info.doi && info.doi.replace(/\//g, '_')) ||
+    (suggested && !/^[0-9a-f-]{20,}$/i.test(suggested) ? suggested : null) ||
+    (info.title && info.title.slice(0, 100)) ||
+    decodeURIComponent(path.basename(new URL(url).pathname)) ||
+    'download';
+  name = safeName(name);
+  if (expectPdf && !name.toLowerCase().endsWith('.pdf')) name += '.pdf';
+  return name;
+}
+
+function acceptable(buf, contentType, expectPdf) {
+  if (expectPdf) return isPdf(buf);
+  return buf.length > 0 && !/text\/html/i.test(contentType || '');
+}
+
+function metaFromHtml(html, url) {
+  const dom = new JSDOM(html, { url, virtualConsole: new VirtualConsole() });
+  try {
+    const meta = readCitationMeta(dom.window.document);
+    if (meta.pdfUrl) meta.pdfUrl = new URL(meta.pdfUrl, url).toString();
+    return meta;
+  } finally {
+    dom.window.close();
+  }
+}
+
+// Find a PDF link on the landing page when citation_pdf_url is missing.
+async function findPdfLink(p) {
+  return p.evaluate(() => {
+    const cands = [];
+    for (const a of document.querySelectorAll('a[href]')) {
+      const text = `${a.innerText || ''} ${a.getAttribute('aria-label') || ''} ${a.getAttribute('title') || ''}`.toLowerCase();
+      const href = a.href;
+      if (!/^https?:/.test(href)) continue;
+      let score = 0;
+      if (/\.pdf($|[?#])/i.test(href)) score += 3;
+      if (/\/(pdf|epdf|pdfdirect|pdfft|stamp)\b/i.test(href)) score += 2;
+      if (/\bpdf\b/.test(text)) score += 2;
+      if (/download/.test(text)) score += 1;
+      if (/supplement|appendix|figure|citation|ris|bibtex/.test(text)) score -= 3;
+      if (score >= 2) cands.push({ href, score });
+    }
+    for (const f of document.querySelectorAll('iframe[src], embed[src], object[data]')) {
+      const src = f.src || f.getAttribute('data');
+      if (src && /pdf/i.test(src)) cands.push({ href: new URL(src, location.href).href, score: 5 });
+    }
+    cands.sort((x, y) => y.score - x.score);
+    return cands.length ? cands[0].href : null;
+  });
+}
+
+function saveBuffer(buf, outDir, name) {
+  const dest = uniquePath(outDir, name);
+  fs.writeFileSync(dest, buf);
+  return dest;
+}
+
+function moveFile(src, outDir, name) {
+  const dest = uniquePath(outDir, name);
+  try {
+    fs.renameSync(src, dest);
+  } catch {
+    fs.copyFileSync(src, dest);
+    fs.unlinkSync(src);
+  }
+  return dest;
+}
+
+export async function downloadFile({ target, dir, filename, expect = 'pdf' }) {
+  const url = normalizeTarget(target);
+  assertAllowed(url);
+  const quota = checkDownloadQuota(url);
+  if (quota) throw new Error(quota);
+  const outDir = dir ? path.resolve(dir) : DEFAULT_DOWNLOAD_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+  const expectPdf = expect === 'pdf';
+  const info = {};
+  const t0 = Date.now();
+  const done = (dest, method, sourceUrl) => {
+    recordDownload(sourceUrl);
+    const bytes = fs.statSync(dest).size;
+    log('web_download', sourceUrl, { method, bytes, ms: Date.now() - t0 });
+    return { path: dest, bytes, method, sourceUrl, ...info };
+  };
+
+  // A. Plain HTTP for ordinary hosts (arXiv, PMC, repositories...).
+  if (!prefersBrowser(url)) {
+    try {
+      await pace(url);
+      const r = await directFetch(url, { timeoutMs: 60000 });
+      if (!blockReason(r.finalUrl) && r.status < 400) {
+        if (acceptable(r.body, r.contentType, expectPdf)) {
+          return done(saveBuffer(r.body, outDir, chooseName({ filename, info, url: r.finalUrl, expectPdf })), 'direct', r.finalUrl);
+        }
+        if (/html/i.test(r.contentType)) {
+          Object.assign(info, metaFromHtml(r.body.toString('utf8'), r.finalUrl));
+          if (info.pdfUrl && !prefersBrowser(info.pdfUrl) && !blockReason(info.pdfUrl)) {
+            await pace(info.pdfUrl);
+            const r2 = await directFetch(info.pdfUrl, { timeoutMs: 60000 });
+            if (r2.status < 400 && acceptable(r2.body, r2.contentType, expectPdf)) {
+              return done(saveBuffer(r2.body, outDir, chooseName({ filename, info, url: r2.finalUrl, expectPdf })), 'direct', r2.finalUrl);
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to the browser
+    }
+  }
+
+  // B. The user's bridge browser (cookies, institutional session, JS).
+  const p = await getPage();
+  await pace(url);
+  const first = await captureDownload(p, () => navigate(p, url), { startTimeoutMs: 2500 });
+  if (first.started) {
+    const dest = moveFile(first.file, outDir, chooseName({ filename, info, url, suggested: first.suggestedFilename, expectPdf }));
+    if (expectPdf && !isPdf(fs.readFileSync(dest).subarray(0, 1024))) {
+      fs.unlinkSync(dest);
+      throw new Error('The downloaded file is not a PDF.');
+    }
+    return done(dest, 'browser-download', first.url || url);
+  }
+  if (first.triggerError) throw first.triggerError;
+
+  if (await detectChallenge(p)) {
+    throw new Error('A bot check is showing in the bridge browser. Call web_open so the user can pass it, then retry.');
+  }
+
+  const landing = p.url();
+  Object.assign(info, metaFromHtml(await p.content(), landing));
+  let pdfUrl = info.pdfUrl || (await findPdfLink(p));
+  if (!pdfUrl) {
+    const hints = paywallHints(await p.evaluate(() => document.body.innerText));
+    throw new Error(
+      `No PDF link found on ${landing}.` +
+        (hints.length ? ` Paywall markers: ${hints.join(', ')}. If the user has institutional access, call web_open so they can log in, then retry.` : ' Use web_snapshot to look for it.')
+    );
+  }
+  assertAllowed(pdfUrl);
+
+  // B1. Request with the browser's cookies.
+  try {
+    await pace(pdfUrl);
+    const resp = await p.context().request.get(pdfUrl, { headers: { Referer: landing }, timeout: 60000 });
+    const buf = Buffer.from(await resp.body());
+    if (resp.ok() && acceptable(buf, resp.headers()['content-type'], expectPdf)) {
+      return done(saveBuffer(buf, outDir, chooseName({ filename, info, url: pdfUrl, expectPdf })), 'browser-session-request', pdfUrl);
+    }
+  } catch {
+    // try a real navigation next
+  }
+
+  // B2. Real navigation in the tab (JS redirects, signed CDN links).
+  for (let hop = 0; hop < 2 && pdfUrl; hop++) {
+    const nav = await captureDownload(p, () => navigate(p, pdfUrl, { challengeWaitMs: 15000 }), { startTimeoutMs: 15000 });
+    if (nav.started) {
+      const dest = moveFile(nav.file, outDir, chooseName({ filename, info, url: pdfUrl, suggested: nav.suggestedFilename, expectPdf }));
+      if (expectPdf && !isPdf(fs.readFileSync(dest).subarray(0, 1024))) {
+        fs.unlinkSync(dest);
+        throw new Error('The downloaded file is not a PDF (probably a login or error page).');
+      }
+      return done(dest, 'browser-download', nav.url || pdfUrl);
+    }
+    if (await detectChallenge(p)) {
+      throw new Error('A bot check is showing in the bridge browser. Call web_open so the user can pass it, then retry.');
+    }
+    const next = await findPdfLink(p); // PDF viewer pages embed the real file
+    pdfUrl = next && next !== pdfUrl ? next : null;
+    if (pdfUrl) assertAllowed(pdfUrl);
+  }
+  throw new Error(`Could not obtain the file. Landing page: ${landing}. Use web_snapshot to inspect the page, or web_open if a login is needed.`);
+}

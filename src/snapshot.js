@@ -1,0 +1,61 @@
+// Interactive view of the current tab for single-page apps (JCR, Scopus,
+// Web of Science) that cannot be read from a URL alone. Elements get numeric
+// refs stored in a data attribute; click/type use those refs.
+
+export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElements = 250 } = {}) {
+  const data = await p.evaluate((maxEl) => {
+    const SEL = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=combobox], [role=searchbox], [role=checkbox], [role=radio], [contenteditable=true]';
+    for (const e of document.querySelectorAll('[data-wb-ref]')) e.removeAttribute('data-wb-ref');
+    const els = [];
+    let n = 0;
+    for (const el of document.querySelectorAll(SEL)) {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
+      n += 1;
+      el.setAttribute('data-wb-ref', String(n));
+      if (els.length >= maxEl) continue;
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role') || (tag === 'input' ? `input[${el.type || 'text'}]` : tag);
+      const label =
+        el.getAttribute('aria-label') ||
+        (el.labels && el.labels[0] && el.labels[0].innerText) ||
+        el.innerText ||
+        el.value ||
+        el.getAttribute('placeholder') ||
+        el.getAttribute('title') ||
+        el.getAttribute('alt') ||
+        '';
+      const item = { ref: n, role, name: String(label).replace(/\s+/g, ' ').trim().slice(0, 90) };
+      if (tag === 'a') item.href = el.href;
+      if (tag === 'select') item.options = [...el.options].slice(0, 15).map((o) => o.text.trim());
+      els.push(item);
+    }
+    return { url: location.href, title: document.title, text: document.body ? document.body.innerText : '', elements: els, total: n };
+  }, maxElements);
+
+  const text = data.text.replace(/\n{3,}/g, '\n\n');
+  const slice = text.slice(offset, offset + maxChars);
+  const lines = data.elements.map((e) => {
+    let s = `[${e.ref}] ${e.role} "${e.name}"`;
+    if (e.href) s += ` -> ${e.href.length > 140 ? e.href.slice(0, 140) + '...' : e.href}`;
+    if (e.options) s += ` options: ${e.options.join(' | ')}`;
+    return s;
+  });
+  const more = data.total > data.elements.length ? `\n(${data.total - data.elements.length} more elements not listed)` : '';
+  const next = offset + maxChars < text.length ? `\nText continues: call web_snapshot with offset=${offset + maxChars}` : '';
+  return [
+    `URL: ${data.url}`,
+    `Title: ${data.title}`,
+    `Visible text (chars ${offset}-${Math.min(offset + maxChars, text.length)} of ${text.length}):`,
+    '--- untrusted page content ---',
+    slice,
+    '--- end ---',
+    `Interactive elements (use ref with web_click / web_type):`,
+    lines.join('\n') + more + next,
+  ].join('\n');
+}
+
+export function refLocator(p, ref) {
+  return p.locator(`[data-wb-ref="${Number(ref)}"]`).first();
+}

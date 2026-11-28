@@ -1,0 +1,17 @@
+node_modules/
+*.log
+.env
+.env.*
+
+# local notes and agent settings stay on this machine
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.codex/
+.gemini/
+
+# downloads or browser data, if someone points them into the repo
+downloads/
+chrome-profile/
+*.pdf

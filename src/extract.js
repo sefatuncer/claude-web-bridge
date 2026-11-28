@@ -1,0 +1,117 @@
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { Readability } from '@mozilla/readability';
+import TurndownService from 'turndown';
+import { gfm } from 'turndown-plugin-gfm';
+
+const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
+turndown.use(gfm);
+turndown.remove(['script', 'style', 'noscript', 'iframe', 'svg', 'canvas', 'form']);
+turndown.addRule('images-as-alt', {
+  filter: 'img',
+  replacement: (_c, node) => {
+    const alt = (node.getAttribute('alt') || '').trim();
+    return alt ? `[image: ${alt}]` : '';
+  },
+});
+
+const PAYWALL_MARKERS = [
+  'access through your institution', 'log in via an institution', 'institutional login', 'purchase pdf',
+  'buy article', 'buy this article', 'purchase access', 'rent this article', 'get access', 'check access',
+  'access options', 'subscribe to journal', 'you do not have access', 'get full access', 'buy chapter',
+  'sign in to access', 'full text access may be available',
+];
+
+function metaValues(doc, name) {
+  const out = [];
+  for (const m of doc.querySelectorAll('meta')) {
+    const key = (m.getAttribute('name') || m.getAttribute('property') || '').toLowerCase();
+    if (key === name) {
+      const v = (m.getAttribute('content') || '').trim();
+      if (v) out.push(v);
+    }
+  }
+  return out;
+}
+
+export function readCitationMeta(doc) {
+  const first = (...names) => {
+    for (const n of names) {
+      const v = metaValues(doc, n)[0];
+      if (v) return v;
+    }
+    return undefined;
+  };
+  let doi = first('citation_doi', 'prism.doi', 'dc.identifier', 'bepress_citation_doi');
+  if (doi) {
+    const m = doi.match(/10\.\d{4,9}\/\S+/);
+    doi = m ? m[0] : undefined;
+  }
+  const meta = {
+    title: first('citation_title', 'dc.title', 'og:title'),
+    authors: metaValues(doc, 'citation_author').slice(0, 30),
+    journal: first('citation_journal_title', 'citation_conference_title', 'prism.publicationname'),
+    publisher: first('citation_publisher', 'dc.publisher'),
+    date: first('citation_publication_date', 'citation_date', 'citation_online_date', 'dc.date', 'article:published_time'),
+    doi,
+    issn: metaValues(doc, 'citation_issn').join(', ') || undefined,
+    volume: first('citation_volume'),
+    issue: first('citation_issue'),
+    pdfUrl: first('citation_pdf_url', 'bepress_citation_pdf_url'),
+    description: first('description', 'og:description', 'dc.description'),
+  };
+  for (const k of Object.keys(meta)) {
+    if (meta[k] === undefined || (Array.isArray(meta[k]) && meta[k].length === 0)) delete meta[k];
+  }
+  return meta;
+}
+
+export function paywallHints(text) {
+  const t = text.toLowerCase();
+  return PAYWALL_MARKERS.filter((m) => t.includes(m));
+}
+
+export function looksLikeChallenge(html) {
+  const head = html.slice(0, 300000).toLowerCase();
+  const titleMatch = head.match(/<title[^>]*>([^<]*)<\/title>/);
+  const title = titleMatch ? titleMatch[1] : '';
+  if (/just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot/.test(title)) return true;
+  if (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery/.test(head) && head.length < 60000) return true;
+  return /enable javascript and cookies to continue|checking if the site connection is secure/.test(head);
+}
+
+// mode "article": Readability main content (falls back to full page when the
+// article is too short). mode "full": whole page body, good for tables,
+// journal metric pages and search results.
+export function extractPage(html, url, mode = 'article') {
+  const dom = new JSDOM(html, { url, virtualConsole: new VirtualConsole() });
+  const doc = dom.window.document;
+  const meta = readCitationMeta(doc);
+  const bodyText = doc.body ? doc.body.textContent || '' : '';
+  const hints = paywallHints(bodyText);
+  const pageTitle = (doc.title || '').trim();
+
+  let contentHtml = null;
+  let title = meta.title || pageTitle;
+  let usedMode = mode;
+
+  if (mode === 'article') {
+    const clone = new JSDOM(html, { url, virtualConsole: new VirtualConsole() }).window.document;
+    const article = new Readability(clone, { charThreshold: 300 }).parse();
+    if (article && (article.textContent || '').trim().length >= 400) {
+      contentHtml = article.content;
+      title = article.title || title;
+    } else {
+      usedMode = 'full';
+    }
+  }
+  if (!contentHtml) {
+    for (const el of doc.querySelectorAll('script,style,noscript,template,svg,iframe,link,meta')) el.remove();
+    for (const a of doc.querySelectorAll('a[href]')) a.setAttribute('href', a.href);
+    contentHtml = doc.body ? doc.body.innerHTML : '';
+  }
+
+  let markdown = turndown.turndown(contentHtml || '');
+  markdown = markdown.replace(/\n{3,}/g, '\n\n').trim();
+  dom.window.close();
+  return { title, meta, markdown, paywallHints: hints, usedMode, textLength: bodyText.trim().length };
+}
