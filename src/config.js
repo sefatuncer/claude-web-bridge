@@ -22,9 +22,13 @@ export const DEFAULT_DOWNLOAD_DIR = process.env.WEB_BRIDGE_DOWNLOAD_DIR || path.
 export const CDP_PORT = Number(process.env.WEB_BRIDGE_CDP_PORT || 9333);
 export const HEADLESS = process.env.WEB_BRIDGE_HEADLESS === '1';
 
+// package.json is the single source of the version, so the User-Agent and the
+// MCP server version cannot drift apart again.
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 // Honest identifier for the plain HTTP path. The browser path is the user's real Chrome.
 export const FETCH_USER_AGENT =
-  'Mozilla/5.0 (compatible; claude-web-bridge/0.1; personal research assistant)';
+  `Mozilla/5.0 (compatible; claude-web-bridge/${VERSION}; personal research assistant)`;
 
 export const DEFAULT_MAX_CHARS = 20000;
 export const MAX_FETCH_BYTES = 60 * 1024 * 1024;
