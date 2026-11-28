@@ -16,6 +16,8 @@ import {
 } from './browser.js';
 import { downloadFile } from './download.js';
 import { takeSnapshot, refLocator } from './snapshot.js';
+import { journalMetrics } from './metrics.js';
+import { paperInfo } from './paper.js';
 import { log } from './log.js';
 
 const VERSION = '0.1.0';
@@ -150,7 +152,11 @@ async function webRead({ url, mode = 'auto', extract = 'article', offset = 0, ma
     }
     if (nav.challenge) {
       log('web_read', target, { method: 'browser', challenge: true, ms: Date.now() - t0 });
-      return text(`A bot check is still showing at ${nav.finalUrl}. The bridge does not solve these. Call web_open with this URL and ask the user to pass the check in the bridge window, then call web_read without a url to read the tab.`);
+      return text(
+        `A bot check is still showing at ${nav.finalUrl}. The bridge does not solve these. ` +
+          'If this is a paper, paper_info returns its verified metadata and abstract from open sources. ' +
+          'Otherwise call web_open with this URL and ask the user to pass the check in the bridge window, then call web_read without a url.'
+      );
     }
     const ex = extractPage(await p.content(), nav.finalUrl, extract);
     entry = { finalUrl: nav.finalUrl, title: ex.title, method: `bridge browser${directNote ? ` (${directNote})` : ''}`, status: nav.status, meta: ex.meta, paywall: ex.paywallHints, markdown: ex.markdown, usedMode: ex.usedMode };
@@ -168,6 +174,7 @@ async function webDownload({ url, dir, filename, expect = 'pdf' }) {
   const lines = [`Saved: ${res.path}`, `Size: ${res.bytes} bytes`, `Method: ${res.method}`, `Source: ${res.sourceUrl}`];
   if (res.title) lines.push(`Title: ${res.title}`);
   if (res.doi) lines.push(`DOI: ${res.doi}`);
+  if (res.note) lines.push(`Note: ${res.note}`);
   lines.push('Read it with the Read tool (pages parameter for long PDFs).');
   return text(lines.join('\n'));
 }
@@ -395,6 +402,41 @@ server.registerTool(
     annotations: { readOnlyHint: false, openWorldHint: true },
   },
   wrap('web_type', webType)
+);
+
+server.registerTool(
+  'paper_info',
+  {
+    title: 'Paper metadata, abstract and open copies',
+    description:
+      'Everything that is openly available about one paper, even when the full text is paywalled or the publisher ' +
+      'site blocks bots: Crossref-verified metadata, the abstract and keywords from the publisher page (through the ' +
+      'bridge browser), with the abstract filled in from OpenAlex, Semantic Scholar or Europe PMC when the page fails, ' +
+      'plus any legal open-access copies. Accepts a DOI or an article URL. Use it before web_download, and whenever ' +
+      'the full text is not needed.',
+    inputSchema: { paper: z.string().describe('DOI (10.xxxx/...) or article URL') },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  wrap('paper_info', async (args) => text(await paperInfo(args)))
+);
+
+server.registerTool(
+  'journal_metrics',
+  {
+    title: 'Journal metrics from free sources',
+    description:
+      'Look up a journal by ISSN (best) or title and collect what can be read without a subscription: OpenAlex ' +
+      'citation stats, Web of Science index from the Master Journal List (SCIE/SSCI/AHCI/ESCI), and the Impact ' +
+      'Factor, JCR quartile and CiteScore lines printed on the publisher\'s own journal page. Use it for questions ' +
+      'about impact factor, WoS/JCR quartile or indexing. Report every number with its source and year; never present ' +
+      'an SJR or OpenAlex figure as the JCR impact factor or quartile.',
+    inputSchema: {
+      journal: z.string().describe('ISSN (e.g. 0138-9130) or journal title'),
+      homepage: z.string().optional().describe('journal page on the publisher site, if the automatic one has no metrics'),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  wrap('journal_metrics', async (args) => text(await journalMetrics(args)))
 );
 
 server.registerTool(

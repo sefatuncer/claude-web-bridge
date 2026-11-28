@@ -7,6 +7,7 @@ import { directFetch, isPdf } from './fetcher.js';
 import { getPage, navigate, captureDownload, assertAllowed, detectChallenge } from './browser.js';
 import { readCitationMeta, paywallHints } from './extract.js';
 import { log } from './log.js';
+import { findOaCopies, doiFromUrl } from './oa.js';
 
 function safeName(s) {
   return String(s)
@@ -95,15 +96,53 @@ function moveFile(src, outDir, name) {
   return dest;
 }
 
-export async function downloadFile({ target, dir, filename, expect = 'pdf' }) {
-  const url = normalizeTarget(target);
+// Publisher first (version of record). If that fails and the paper has a
+// DOI, try legal open copies: repository versions, preprints, PMC.
+export async function downloadFile(opts) {
+  const url = normalizeTarget(opts.target);
   assertAllowed(url);
+  const info = {};
+  try {
+    return await downloadOnce(url, opts, info);
+  } catch (err) {
+    if (opts.noOpenAccessFallback || /^Blocked|download cap/.test(err.message)) throw err;
+    const doi = info.doi || doiFromUrl(url);
+    if (!doi) throw err;
+    const copies = await findOaCopies(doi);
+    const tried = [];
+    for (const c of copies.slice(0, 5)) {
+      const notPublished = c.version && c.version !== 'publishedVersion';
+      try {
+        const res = await downloadFile({
+          ...opts,
+          target: c.url,
+          noOpenAccessFallback: true,
+          filename: opts.filename || `${doi.replace(/\//g, '_')}${notPublished ? `_${c.version}` : ''}.pdf`,
+        });
+        return {
+          ...res,
+          doi,
+          title: info.title || res.title,
+          method: `open-access copy via ${c.source}${c.version ? ` (${c.version})` : ''}`,
+          note: notPublished ? 'This is not the publisher\'s version of record. Cite the published article.' : undefined,
+        };
+      } catch (e) {
+        tried.push(`${new URL(c.url).hostname}: ${e.message.split('\n')[0].slice(0, 90)}`);
+      }
+    }
+    throw new Error(
+      `${err.message}\nOpen-access search for ${doi}: ` +
+        (copies.length ? `tried ${tried.join('; ')}` : 'no open copy listed in OpenAlex or Semantic Scholar.')
+    );
+  }
+}
+
+async function downloadOnce(url, { dir, filename, expect = 'pdf' }, info) {
   const quota = checkDownloadQuota(url);
   if (quota) throw new Error(quota);
   const outDir = dir ? path.resolve(dir) : DEFAULT_DOWNLOAD_DIR;
   fs.mkdirSync(outDir, { recursive: true });
   const expectPdf = expect === 'pdf';
-  const info = {};
   const t0 = Date.now();
   const done = (dest, method, sourceUrl) => {
     recordDownload(sourceUrl);

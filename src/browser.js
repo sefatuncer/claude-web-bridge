@@ -133,6 +133,17 @@ export async function setWindowState(p, windowState) {
   }
 }
 
+export async function getWindowState(p) {
+  const s = await p.context().newCDPSession(p);
+  try {
+    const { windowId } = await s.send('Browser.getWindowForTarget');
+    const { bounds } = await s.send('Browser.getWindowBounds', { windowId });
+    return bounds.windowState;
+  } finally {
+    await s.detach().catch(() => {});
+  }
+}
+
 export async function closeOwnPage() {
   const p = currentPage();
   if (p) await p.close().catch(() => {});
@@ -199,11 +210,22 @@ export async function navigate(p, url, { challengeWaitMs = 12000 } = {}) {
   }
   await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
   let challenge = await detectChallenge(p);
+  // Automatic bot checks only run in a tab that is actually rendered, which a
+  // minimized window is not. Show the window for the check, then hide it again.
+  let restored = false;
+  if (challenge && challengeWaitMs > 0 && !HEADLESS) {
+    if ((await getWindowState(p).catch(() => null)) === 'minimized') {
+      await setWindowState(p, 'normal').catch(() => {});
+      restored = true;
+    }
+    await p.bringToFront().catch(() => {});
+  }
   const t0 = Date.now();
   while (challenge && Date.now() - t0 < challengeWaitMs) {
     await sleep(1000);
     challenge = await detectChallenge(p);
   }
+  if (restored && !challenge) await setWindowState(p, 'minimized').catch(() => {});
   if (!challenge) {
     await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
     await settle(p, { maxMs: 6000 });

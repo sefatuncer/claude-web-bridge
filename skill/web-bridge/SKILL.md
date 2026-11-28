@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, web_download, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, publisher paywall the user can pass through their institution - and for journal metrics (JCR impact factor and quartile, Web of Science index, Scopus CiteScore, SCImago SJR) and paper PDFs, including open-access PDFs that block bots.
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - for abstracts and metadata of paywalled papers, journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore) and paper PDFs, including open-access copies of paywalled papers.
 ---
 
 # Web bridge
@@ -23,9 +23,16 @@ The bridge reads pages and downloads files through a Chrome window on the user's
 
 ## Papers
 
+- `paper_info(doi or url)` works even when the full text is paywalled. It returns:
+  - Crossref-verified metadata,
+  - the abstract and keywords from the publisher page (OpenAlex, Semantic Scholar or Europe PMC fill in when the site blocks or shows no abstract),
+  - any legal open copies.
+
+  Use it whenever the full text is not needed, and before downloading.
 - `web_download(doi or url)` finds the PDF link, downloads one file and checks that it is really a PDF.
+- If the publisher copy is locked, it looks for a legal open copy of the same DOI (arXiv, PubMed Central, repositories) through OpenAlex and Semantic Scholar. When the copy is a preprint or accepted manuscript, the result says so. Pass that on, and cite the published article.
 - One paper per call, and only papers the task needs. Publisher licences forbid bulk downloading, and the bridge enforces an hourly cap.
-- If the result mentions paywall markers, the user may need to log in through their institution: call `web_open` on the article and ask them.
+- If nothing open exists and the user has institutional access, call `web_open` on the article and let them log in. Otherwise, report that the full text is not available.
 
 ## Bot checks and logins
 
@@ -44,9 +51,18 @@ Refs change after every navigation. Take a new snapshot before reusing one.
 
 ## Journal metrics
 
-Always name the source and the edition year. Never mix sources up.
+Start with `journal_metrics(ISSN or title)`. In one call it collects:
+- OpenAlex citation stats,
+- the Web of Science index from the Master Journal List,
+- the Impact Factor, JCR quartile and CiteScore lines printed on the publisher's own journal page.
 
-- **JCR (Clarivate)**: Journal Impact Factor and JIF quartile per category. This is what people mean by "WoS quartile". It needs the user's institutional access at jcr.clarivate.com. Report the JCR year, category, JIF and quartile, and that they were read from JCR.
+Always name the source and the edition year, and never mix sources up:
+
+- **JCR (Clarivate)**: Journal Impact Factor and JIF quartile per category. This is what people mean by "WoS quartile".
+  - JCR itself needs a subscription at jcr.clarivate.com.
+  - Without one, a publisher's statement (e.g. MDPI's "JCR - Q2 (category)", Springer's "Journal Impact Factor 3.8 (2025)") is the next best source. Report it as "according to the publisher's site".
+  - If neither states a quartile, say the JCR quartile is unverified.
+- **OpenAlex 2-year mean citedness** is an open proxy. It is not the JIF.
 - **Master Journal List** (free): the journal's Web of Science index (SCIE, SSCI, AHCI, ESCI). Use `https://mjl.clarivate.com/search-results?issn=XXXX-XXXX` with `extract: "full"`.
 - **SCImago (SJR)**: a Scopus-based quartile. It is not the JCR quartile and must never be presented as one. Use `https://www.scimagojr.com/journalsearch.php?q=<ISSN>`. The first visit may show a Cloudflare checkbox for the user.
 - **Scopus**: CiteScore and its percentile.

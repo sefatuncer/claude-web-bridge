@@ -12,6 +12,8 @@ I built it for academic work: reading papers, getting PDFs, checking journal met
 - The browser is your installed Chrome (or Edge) running with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window, so you only log in once.
 - You do the logins and the "are you human" checkboxes yourself. The agent opens the window, tells you what to click, and waits. It never types passwords or solves CAPTCHAs.
 - Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
+- You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar and Europe PMC, through anonymous requests. A university login just opens more full texts.
+- Some sites run an automatic bot check, and that check only works in a window you can actually see. When one shows up, the bridge window pops up for a few seconds and then minimizes again.
 
 ## Install
 
@@ -62,7 +64,9 @@ The first time a page needs the browser, a Chrome window opens and minimizes its
 | Tool | What it does |
 |---|---|
 | `web_read` | Turns a page or DOI into Markdown, with citation metadata. Long pages come in chunks. |
-| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. |
+| `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
+| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PMC, repositories) and tells you which version you got. |
+| `journal_metrics` | Collects free journal metrics: Web of Science index, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
 | `web_open` | Brings the window to the front so you can log in or pass a check. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR or Scopus. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
@@ -92,6 +96,8 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 ## Türkçe kısaca
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
+
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, kurumsal depo) o indirilir.
 
 Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...` ile ajanınıza ekleyin. Kurum girişinizi köprü penceresinde bir kez kendiniz yaparsınız. Ajan şifre yazmaz; doğrulama kutucuklarını siz tıklarsınız. Korsan siteler, Google Scholar ve SSRN kapalıdır. Makaleler tek tek indirilir.
 

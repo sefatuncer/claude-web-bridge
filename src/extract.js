@@ -65,6 +65,44 @@ export function readCitationMeta(doc) {
   return meta;
 }
 
+// The abstract block of an article page, whichever publisher template it uses.
+export function findAbstract(doc) {
+  let best = null;
+  for (const el of doc.querySelectorAll('[id],[class]')) {
+    const key = `${el.id || ''} ${el.getAttribute('class') || ''}`;
+    if (!/abstract|\babs1\b|hlFld-Abstract/i.test(key)) continue;
+    if (/graphical|highlights|abstract-?(link|toggle|button|nav|menu|title|heading)/i.test(key)) continue;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length < 200 || text.length > 9000) continue;
+    if (!best || text.length < best.length) best = text;
+  }
+  if (best) {
+    const text = best.replace(/^(abstract|summary|özet)\s*[:.]?\s*/i, '');
+    // Some sites (IEEE) cut the abstract behind a "Show More" button; the full
+    // text is often in a meta tag.
+    if (/show more|read more|(\.\.\.|…)\s*$/i.test(text)) {
+      const cut = text.replace(/(\.\.\.|…)[\s\S]*$/, '').replace(/\s*(show|read) more[\s\S]*$/i, '').trim();
+      const metas = ['citation_abstract', 'dc.description', 'description', 'og:description']
+        .flatMap((n) => metaValues(doc, n))
+        .filter((m) => !/(\.\.\.|…)\s*$/.test(m))
+        .sort((a, b) => b.length - a.length);
+      if (metas[0] && metas[0].length > cut.length) return { text: metas[0], from: 'page meta' };
+      return { text: `${cut} [...]`, from: 'page (truncated)', truncated: true };
+    }
+    return { text, from: 'page' };
+  }
+  const meta = metaValues(doc, 'citation_abstract')[0] || metaValues(doc, 'dc.description')[0];
+  if (meta && meta.length >= 150) return { text: meta, from: 'page meta' };
+  const og = metaValues(doc, 'og:description')[0] || metaValues(doc, 'description')[0];
+  if (og && og.length >= 150) return { text: og, from: 'page description (may be truncated)' };
+  return null;
+}
+
+export function pageKeywords(doc) {
+  const kw = metaValues(doc, 'citation_keywords').concat(metaValues(doc, 'keywords'));
+  return [...new Set(kw.flatMap((k) => k.split(/[;,]/)).map((k) => k.trim()).filter(Boolean))].slice(0, 15);
+}
+
 export function paywallHints(text) {
   const t = text.toLowerCase();
   return PAYWALL_MARKERS.filter((m) => t.includes(m));
