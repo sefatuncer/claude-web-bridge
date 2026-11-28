@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-import { DEFAULT_MAX_CHARS, PAGES_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, CDP_PORT } from './config.js';
+import { DEFAULT_MAX_CHARS, PAGES_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, CDP_PORT, VERSION } from './config.js';
 import { normalizeTarget, prefersBrowser, blockReason, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
@@ -21,7 +21,6 @@ import { paperInfo } from './paper.js';
 import { findGuide } from './guide.js';
 import { log } from './log.js';
 
-const VERSION = '0.2.0';
 const cache = new Map();
 
 function text(s) {
