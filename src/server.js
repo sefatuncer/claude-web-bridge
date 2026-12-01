@@ -74,7 +74,13 @@ function header(entry) {
         'if the user has institutional access, web_open on this URL lets them log in.'
     );
   }
-  if (status && status >= 400) lines.push(`Note: the site answered HTTP ${status}; this is probably its error page.`);
+  if (status && status >= 400) {
+    lines.push(
+      (entry.markdown || '').length < 2000
+        ? `Note: the site answered HTTP ${status}; this is probably its error page.`
+        : `Note: the site answered HTTP ${status}; check whether this is an error page or the content you asked for.`
+    );
+  }
   return lines;
 }
 
@@ -491,7 +497,7 @@ server.registerTool(
       'Download one article PDF (or another file) using the user\'s machine and bridge Chrome session, including ' +
       'open-access PDFs behind bot checks. Accepts a direct file URL, an article landing page or a DOI; finds ' +
       'citation_pdf_url or the PDF link itself and verifies the file really is a PDF. If the publisher copy is locked, ' +
-      'falls back to a legal open copy of the same DOI (arXiv, PubMed Central, repositories) and says which version it ' +
+      'falls back to a legal open copy of the same DOI (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and says which version it ' +
       'got. One article per call, only articles the user actually needs: publisher licences forbid bulk downloading, ' +
       'and there is an hourly cap. Saves to the default download folder (see web_status) unless dir is given.',
     inputSchema: {

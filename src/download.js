@@ -7,7 +7,7 @@ import { directFetch, isPdf } from './fetcher.js';
 import { getPage, navigate, captureDownload, assertAllowed, detectChallenge } from './browser.js';
 import { readCitationMeta, paywallHints } from './extract.js';
 import { log } from './log.js';
-import { findOaCopies, doiFromUrl } from './oa.js';
+import { findOaCopies, doiFromUrl, OA_SOURCES } from './oa.js';
 
 function safeName(s) {
   return String(s)
@@ -120,9 +120,11 @@ export async function downloadFile(opts) {
     if (opts.noOpenAccessFallback || /^Blocked|download cap/.test(err.message)) throw err;
     const doi = info.doi || doiFromUrl(url);
     if (!doi) throw err;
-    const copies = await findOaCopies(doi);
+    // The publisher page already failed; do not try it again as a "copy".
+    const same = (u) => u.replace(/^http:/i, 'https:').replace(/\/$/, '').toLowerCase();
+    const copies = (await findOaCopies(doi)).filter((c) => same(c.url) !== same(url) && same(c.url) !== same(`https://doi.org/${doi}`));
     const tried = [];
-    for (const c of copies.slice(0, 5)) {
+    for (const c of copies.slice(0, 6)) {
       const notPublished = c.version && c.version !== 'publishedVersion';
       try {
         const res = await downloadFile({
@@ -146,7 +148,7 @@ export async function downloadFile(opts) {
     }
     throw new Error(
       `${err.message}\nOpen-access search for ${doi}: ` +
-        (copies.length ? `tried ${tried.join('; ')}` : 'no open copy listed in OpenAlex or Semantic Scholar.')
+        (copies.length ? `tried ${tried.join('; ')}` : `no open copy listed in ${OA_SOURCES}.`)
     );
   }
 }

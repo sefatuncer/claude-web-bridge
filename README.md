@@ -12,7 +12,8 @@ I built it for academic writing in medicine and engineering: reading papers, get
 - The browser is your installed Chrome (or Edge) with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window. It stays minimized and out of your way.
 - Automatic bot checks take a few seconds: the window shows briefly, then hides again. When a site wants a click ("Verify you are human"), the window comes to the front and waits for you. Click once, and the agent carries on by itself. The bridge never clicks or solves these checks for you.
 - Cookie banners get the site's own "Reject all" button.
-- You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar and Europe PMC, through anonymous requests. A university login just opens more full texts.
+- Old sites laid out in nested tables come back as plain text, not raw HTML.
+- You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE and DOAJ, through anonymous requests. A university login just opens more full texts.
 - Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
 
 ## Install
@@ -66,7 +67,7 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 |---|---|
 | `web_read` | Turns a page or DOI into Markdown, with citation metadata. `find: "impact factor\|quartile"` returns just the passages you need. API answers (JSON, XML) come back as they are. |
 | `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
-| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, repositories) and tells you which version you got. |
+| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and tells you which version you got. |
 | `journal_metrics` | Collects free journal metrics: Web of Science index, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
 | `journal_guide` | Finds and reads a journal's Guide for Authors. Knows Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and finds the rest through the journal page or a recent article. |
 | `web_open` | Brings the window to the front so you can log in or click a check. |
@@ -93,6 +94,7 @@ Pass them with `-e` in `claude mcp add`, `--env` in `codex mcp add`, or an `env`
 This isn't a way around paywalls or anyone's terms. It reaches only what you can reach yourself, at the pace of a person reading.
 
 - It blocks pirate libraries (Sci-Hub, LibGen, Anna's Archive, Z-Library), Google Scholar and SSRN in code. Localhost and private network addresses are blocked too.
+- No proxy or mirror tricks. For papers that are not open, the skill points agents to legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses, OSTI), and then to the author or the library.
 - It downloads one paper per call, with an hourly cap. Most publisher licences forbid bulk downloading, and breaking that can get a whole university cut off.
 - Plain HTTP requests say who they are (`claude-web-bridge` in the user agent). Nothing is disguised.
 - The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. If that matters to you, close the window when you're done.
@@ -102,7 +104,7 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
 
-Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, kurumsal depo) o indirilir. Dergilerin yazar kılavuzlarını ve yayıncının yazdığı etki faktörünü de bulup okur.
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, OpenAIRE üzerinden kurumsal depolar, DOAJ dergileri) o indirilir. Açık kopya yoksa skill ajanı yasal arşivlere yönlendirir: CORE, BASE, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK Tez Merkezi. Dergilerin yazar kılavuzlarını ve yayıncının yazdığı etki faktörünü de bulup okur.
 
 Pencere küçültülmüş durur. "İnsan olduğunuzu doğrulayın" kutusu çıkarsa pencere öne gelir ve tıklamanızı bekler; tıkladıktan sonra ajan kendisi devam eder. Çerez pencerelerinde "Tümünü reddet" seçilir. Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...`. Korsan siteler, Google Scholar ve SSRN kapalıdır; makaleler tek tek indirilir.
 

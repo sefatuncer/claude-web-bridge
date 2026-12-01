@@ -3,7 +3,7 @@ import { normalizeTarget, pace } from './policy.js';
 import { getJson } from './openapi.js';
 import { getPage, navigate, assertAllowed } from './browser.js';
 import { readCitationMeta, findAbstract, pageKeywords, paywallHints } from './extract.js';
-import { findOaCopies, doiFromUrl } from './oa.js';
+import { findOaCopies, doiFromUrl, OA_SOURCES } from './oa.js';
 
 // What can be known about a paper without its full text: verified metadata
 // (Crossref), the abstract and anything else the publisher shows openly.
@@ -136,9 +136,9 @@ export async function paperInfo({ paper }) {
     lines.push('');
     if (copies.length) {
       lines.push('Legal open copies (web_download with the DOI picks one automatically):');
-      for (const c of copies.slice(0, 5)) lines.push(`  - ${c.url} (${c.source}${c.version ? `, ${c.version}` : ''})`);
+      for (const c of copies.slice(0, 6)) lines.push(`  - ${c.url} (${c.source}${c.version ? `, ${c.version}` : ''})`);
     } else {
-      lines.push('No legal open copy listed in OpenAlex or Semantic Scholar.');
+      lines.push(`No legal open copy listed in ${OA_SOURCES}.`);
     }
   }
   return lines.join('\n');

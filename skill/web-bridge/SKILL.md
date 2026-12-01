@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore) and journal author guidelines (Guide for Authors, submission rules, yazım kuralları).
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore) and journal author guidelines (Guide for Authors, submission rules, yazım kuralları).
 ---
 
 # Web bridge
@@ -17,6 +17,7 @@ If the tools are not visible yet, load them first. In Claude Code they can be de
 | One fact from a long page (impact factor, word limit, deadline, APC) | `web_read(url, find: "impact factor\|citescore")` |
 | Abstract, authors, keywords of a paper, even paywalled | `paper_info(doi)` |
 | The PDF of a paper | `web_download(doi)` |
+| Full text that is not open, or a paper or thesis without a DOI | the archives under "Finding legal full text" |
 | Impact factor, JCR quartile, Web of Science index | `journal_metrics(issn)` |
 | Author guidelines, word limits, reference style, templates | `journal_guide(issn, find: "word limit\|abstract")` |
 | A search form or an interactive site | `web_read(url, mode: "browser")`, then `web_snapshot`, `web_type`, `web_click` |
@@ -46,10 +47,37 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 - `paper_info(doi or url)` returns Crossref-verified metadata, the abstract and keywords from the publisher page, and any legal open copies. When the site blocks or shows no abstract, OpenAlex, Semantic Scholar or Europe PMC fill in. Use it whenever the full text is not needed, and before downloading.
 - `web_download(doi or url)` finds the PDF link, downloads one file and checks that it really is a PDF.
   - A PDF behind a bot check is fetched once the check passes.
-  - If the publisher copy is locked, it tries legal open copies of the same DOI: arXiv, PubMed Central, Europe PMC, repositories. When the copy is a preprint or accepted manuscript, the result says so. Pass that on, and cite the published article.
+  - If the publisher copy is locked, it tries legal open copies of the same DOI, found through OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE (university repositories, HAL, Zenodo) and DOAJ (open-access journals). When the copy is a preprint or accepted manuscript, the result says so. Pass that on, and cite the published article.
   - When the site does not declare its PDF and the link was picked from the page, the result says so. Check the first page of the file before using it.
 - One paper per call, and only papers the task needs. Publisher licences forbid bulk downloading, and the bridge enforces an hourly cap.
 - If no legal copy exists, say that the full text is not available. Offer the abstract from `paper_info`.
+
+## Finding legal full text
+
+When `web_download` finds no copy, or the paper has no DOI, search the open archives with `web_read` on their search URL. Put the title words in place of `<words>`, and add `find` with a distinctive title word. Then pass the article page to `paper_info` or `web_download`.
+
+| Where | Archive | Search URL |
+|---|---|---|
+| Any field: university repositories, accepted manuscripts | CORE | `https://core.ac.uk/search?q=<words>` |
+| Any field | BASE | `https://www.base-search.net/Search/Results?lookfor=<words>` |
+| Medicine, life sciences | PubMed Central | `https://pmc.ncbi.nlm.nih.gov/search/?term=<words>` |
+| Medicine, life sciences | Europe PMC | `https://europepmc.org/search?query=<words>` |
+| Russian journals (open, CC licences) | CyberLeninka | `https://cyberleninka.ru/search?q=<words>` |
+| Russian journals | eLibrary.ru | Readable. Most full texts need a free account; only the user can create one and log in through `web_open`. |
+| Japanese journals | J-STAGE | `https://www.jstage.jst.go.jp/result/global/-char/en?globalSearchKey=<words>` |
+| Latin America, Spain, Portugal | SciELO | `https://search.scielo.org/?q=<words>` |
+| Turkish journals | DergiPark | `https://dergipark.org.tr/tr/search?q=<words>` |
+| Turkish theses | YÖK Ulusal Tez Merkezi | Search form at `https://tez.yok.gov.tr/UlusalTezMerkezi/tarama.jsp`. In `web_snapshot`, type the term into the search box with `web_type(submit: true)`; Enter adds it as a search tag. Then click "Bul". Short phrases work best. In the results, the `TezGoster?key=...` link of a thesis whose author allowed open access is its PDF: pass it to `web_download`. |
+| Engineering, energy, US government research | OSTI.GOV | `https://www.osti.gov/search/semantic:<words>` |
+| Aerospace | NASA NTRS | `https://ntrs.nasa.gov/search?q=<words>` |
+
+Preprint servers (arXiv, medRxiv, bioRxiv, IACR ePrint) are also legal. Other MCP tools may already cover them.
+
+If nothing open exists, say so and give the abstract. Two legal routes remain, and both are the user's to take:
+- Write to the author. A short e-mail usually gets the PDF within a day.
+- Ask the library for an interlibrary loan or document delivery.
+
+If the user has university remote access (EZproxy, OpenAthens, VPN), they log in once through `web_open`. After that, `web_download` gets what the institution subscribes to.
 
 ## Journal metrics
 
@@ -76,6 +104,7 @@ Always name the source and the year, and never mix sources up:
 ## Never
 
 - Pirate libraries (Sci-Hub, LibGen, Anna's Archive, Z-Library and mirrors), Google Scholar or SSRN. The bridge refuses them, so do not try to work around that.
+- A proxy, VPN or mirror to reach a pirate library or to get past a block. Someone else's login.
 - Typing credentials, solving CAPTCHAs, or downloading in bulk.
 - Sending the user's e-mail or other personal data to any service, for example to get an API key.
 - Inventing content that was not retrieved. Say what is missing.

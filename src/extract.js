@@ -108,7 +108,8 @@ export function findAbstract(doc) {
 
 export function pageKeywords(doc) {
   const kw = metaValues(doc, 'citation_keywords').concat(metaValues(doc, 'keywords'));
-  return [...new Set(kw.flatMap((k) => k.split(/[;,]/)).map((k) => k.trim()).filter(Boolean))].slice(0, 15);
+  // Very long entries are SEO sentences, not keywords.
+  return [...new Set(kw.flatMap((k) => k.split(/[;,]/)).map((k) => k.trim()).filter((k) => k && k.length <= 80))].slice(0, 15);
 }
 
 export function paywallHints(text) {
@@ -124,6 +125,56 @@ export function looksLikeChallenge(html) {
   if (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery|pow-challenge|anubis/.test(head) && head.length < 60000) return true;
   if (/security check/.test(title) && head.length < 30000) return true;
   return /enable javascript and cookies to continue|checking if the site connection is secure/.test(head);
+}
+
+// The GFM plugin keeps a table without a header row as raw HTML, which is
+// noise: old sites (eLibrary.ru, many university and journal pages) lay out
+// the whole page in nested tables. Layout tables become plain blocks; a data
+// grid without a header row gets its first row as the header.
+const BLOCKS = 'p,div,ul,ol,dl,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article';
+
+function tidyTables(html, url) {
+  if (!/<table/i.test(html)) return html;
+  const dom = new JSDOM(`<body>${html}</body>`, { url, virtualConsole: new VirtualConsole() });
+  const d = dom.window.document;
+  // Inner tables first, so an outer table is judged on what is left in it.
+  for (const t of [...d.querySelectorAll('table')].reverse()) {
+    const rows = [...t.rows];
+    const cells = [...t.querySelectorAll('td,th')];
+    const cols = Math.max(0, ...rows.map((r) => r.cells.length));
+    const empty = cells.filter((c) => !(c.textContent || '').trim() && !c.querySelector('img,a')).length;
+    const layout =
+      rows.length < 2 || cols <= 1 || t.querySelector('table') || empty * 2 >= cells.length ||
+      cells.some((c) => c.querySelector(BLOCKS) || (c.textContent || '').trim().length > 300);
+    if (layout) {
+      const box = d.createElement('div');
+      for (const r of rows) {
+        const line = d.createElement('div');
+        for (const c of [...r.cells]) {
+          const part = d.createElement('div');
+          while (c.firstChild) part.appendChild(c.firstChild);
+          line.appendChild(part);
+        }
+        box.appendChild(line);
+      }
+      t.replaceWith(box);
+    } else {
+      for (const br of [...t.querySelectorAll('br')]) br.replaceWith(' '); // a line break splits a Markdown row
+      const first = rows[0];
+      const heading = first.parentNode.nodeName === 'THEAD' || [...first.cells].every((c) => c.nodeName === 'TH');
+      if (!heading) {
+        for (const c of [...first.cells]) {
+          const th = d.createElement('th');
+          while (c.firstChild) th.appendChild(c.firstChild);
+          if (c.colSpan > 1) th.colSpan = c.colSpan;
+          c.replaceWith(th);
+        }
+      }
+    }
+  }
+  const out = d.body.innerHTML;
+  dom.window.close();
+  return out;
 }
 
 // mode "article": Readability main content. It falls back to the full page
@@ -174,7 +225,7 @@ export function extractPage(html, url, mode = 'article') {
     contentHtml = root ? root.innerHTML : '';
   }
 
-  let markdown = turndown.turndown(contentHtml || '');
+  let markdown = turndown.turndown(tidyTables(contentHtml || '', url));
   markdown = markdown.replace(/\n{3,}/g, '\n\n').trim();
   dom.window.close();
   return { title, meta, markdown, paywallHints: hints, usedMode, textLength: bodyText.trim().length };
