@@ -1,19 +1,19 @@
 # claude-web-bridge
 
-AI coding agents are bad at the web you actually use. Claude Code, Codex or Gemini CLI ask for a page and get a 403, a Cloudflare check, an empty JavaScript shell, or only the abstract of a paper your university already pays for. You can open all of those in your browser in a second.
+AI coding agents are bad at the web you actually use. Claude Code, Codex or Gemini CLI ask for a page and get a 403, a Cloudflare check, an empty JavaScript shell, or only the abstract of a paper. You can open all of those in your browser in a second.
 
-This small MCP server closes that gap. It runs on your machine and opens pages in a separate Chrome window that has your own logins. The agent gets clean Markdown back, or a PDF saved to disk.
+This small MCP server closes that gap. It runs on your machine and opens pages in a separate Chrome window. The agent gets clean Markdown back, or a PDF saved to disk.
 
-I built it for academic work: reading papers, getting PDFs, checking journal metrics such as JCR quartiles. It works for any page that's hard to reach, though.
+I built it for academic writing in medicine and engineering: reading papers, getting PDFs, checking journal metrics such as JCR quartiles, reading author guidelines. It works for any page that's hard to reach, though.
 
 ## How it works
 
 - It tries plain HTTP first. If that is blocked, nearly empty or paywalled, it switches to the browser.
-- The browser is your installed Chrome (or Edge) running with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window, so you only log in once.
-- You do the logins and the "are you human" checkboxes yourself. The agent opens the window, tells you what to click, and waits. It never types passwords or solves CAPTCHAs.
-- Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
+- The browser is your installed Chrome (or Edge) with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window. It stays minimized and out of your way.
+- Automatic bot checks take a few seconds: the window shows briefly, then hides again. When a site wants a click ("Verify you are human"), the window comes to the front and waits for you. Click once, and the agent carries on by itself. The bridge never clicks or solves these checks for you.
+- Cookie banners get the site's own "Reject all" button.
 - You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar and Europe PMC, through anonymous requests. A university login just opens more full texts.
-- Some sites run an automatic bot check, and that check only works in a window you can actually see. When one shows up, the bridge window pops up for a few seconds and then minimizes again.
+- Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
 
 ## Install
 
@@ -47,28 +47,29 @@ Gemini CLI, in `~/.gemini/settings.json`:
     "web-bridge": {
       "command": "node",
       "args": ["/path/to/claude-web-bridge/src/server.js"],
-      "timeout": 300000
+      "timeout": 300000,
+      "trust": true
     }
   }
 }
 ```
 
-Copying `skill/web-bridge` into `~/.claude/skills/` (or `~/.codex/skills/`) is optional, but worth it. The skill teaches the agent when to reach for the bridge, and how to report journal metrics without mixing up sources: a SCImago quartile is not a JCR quartile.
+Copying `skill/web-bridge` into `~/.claude/skills/` (or `~/.codex/skills/`) is optional, but worth it. The skill tells the agent which tool fits which job, and how to report journal metrics without mixing up sources: a SCImago quartile is not a JCR quartile.
 
 ## First run
 
-The first time a page needs the browser, a Chrome window opens and minimizes itself. To give the agent what's behind your university login, open that window once and sign in to your library or publisher, or ask the agent to call `web_open`. Your cookies stay in the bridge profile.
+The first time a page needs the browser, Chrome starts minimized. If you have a university login, open the window once and sign in to your library or publisher, or ask the agent to call `web_open`. Your cookies stay in the bridge profile.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `web_read` | Turns a page or DOI into Markdown, with citation metadata. Long pages come in chunks. |
+| `web_read` | Turns a page or DOI into Markdown, with citation metadata. `find: "impact factor\|quartile"` returns just the passages you need. API answers (JSON, XML) come back as they are. |
 | `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
-| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PMC, repositories) and tells you which version you got. |
+| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, repositories) and tells you which version you got. |
 | `journal_metrics` | Collects free journal metrics: Web of Science index, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
-| `journal_guide` | Finds and reads a journal's Guide for Authors. Works for Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and for others through the link on the journal page. |
-| `web_open` | Brings the window to the front so you can log in or pass a check. |
+| `journal_guide` | Finds and reads a journal's Guide for Authors. Knows Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and finds the rest through the journal page or a recent article. |
+| `web_open` | Brings the window to the front so you can log in or click a check. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR or Scopus. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
 
@@ -79,6 +80,7 @@ All optional, as environment variables:
 | Variable | Default |
 |---|---|
 | `WEB_BRIDGE_DOWNLOAD_DIR` | `~/Downloads/web-bridge` |
+| `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
 | `WEB_BRIDGE_CHROME` | auto-detected Chrome or Edge |
 | `WEB_BRIDGE_CDP_PORT` | `9333` |
 | `WEB_BRIDGE_HEADLESS` | off. Set `1` to hide the window; you then can't log in or click checks. |
@@ -88,19 +90,21 @@ Pass them with `-e` in `claude mcp add`, `--env` in `codex mcp add`, or an `env`
 
 ## Ground rules
 
-This isn't a way around paywalls or anyone's terms. It reaches only what you can reach yourself.
+This isn't a way around paywalls or anyone's terms. It reaches only what you can reach yourself, at the pace of a person reading.
 
 - It blocks pirate libraries (Sci-Hub, LibGen, Anna's Archive, Z-Library), Google Scholar and SSRN in code. Localhost and private network addresses are blocked too.
 - It downloads one paper per call, with an hourly cap. Most publisher licences forbid bulk downloading, and breaking that can get a whole university cut off.
+- Plain HTTP requests say who they are (`claude-web-bridge` in the user agent). Nothing is disguised.
 - The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. If that matters to you, close the window when you're done.
+- The log (`bridge.log`, at most two 1 MB files) keeps only site and path, never query strings, cookies or page text. Saved pages are deleted after a week.
 
 ## Türkçe kısaca
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
 
-Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, kurumsal depo) o indirilir. Dergilerin yazar kılavuzlarını (Guide for Authors, DergiPark yazım kuralları) ve yayıncının yazdığı etki faktörünü de bulup okur.
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, kurumsal depo) o indirilir. Dergilerin yazar kılavuzlarını ve yayıncının yazdığı etki faktörünü de bulup okur.
 
-Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...` ile ajanınıza ekleyin. Kurum girişinizi köprü penceresinde bir kez kendiniz yaparsınız. Ajan şifre yazmaz; doğrulama kutucuklarını siz tıklarsınız. Korsan siteler, Google Scholar ve SSRN kapalıdır. Makaleler tek tek indirilir.
+Pencere küçültülmüş durur. "İnsan olduğunuzu doğrulayın" kutusu çıkarsa pencere öne gelir ve tıklamanızı bekler; tıkladıktan sonra ajan kendisi devam eder. Çerez pencerelerinde "Tümünü reddet" seçilir. Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...`. Korsan siteler, Google Scholar ve SSRN kapalıdır; makaleler tek tek indirilir.
 
 ## License
 

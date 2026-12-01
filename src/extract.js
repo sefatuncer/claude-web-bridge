@@ -21,6 +21,14 @@ const PAYWALL_MARKERS = [
   'sign in to access', 'full text access may be available',
 ];
 
+const CONSENT_SELECTORS = [
+  '#onetrust-consent-sdk', '#onetrust-banner-sdk', '#CybotCookiebotDialog', '#usercentrics-root', '#didomi-host',
+  '.qc-cmp2-container', '#truste-consent-track', '#consent_blackbar', '.cc-window', '.cc-banner', '#cookie-banner',
+  '#cookie-notice', '#cookieNotice', '#cookie-consent', '.cookie-consent', '#cookieConsent', '.cookie-banner',
+  '[id^="sp_message_container"]', '#gdpr-consent', '.gdpr-banner', '#cmpbox', '#cmpwrapper', '.cky-consent-container',
+  '#BorlabsCookieBox', '#moove_gdpr_cookie_info_bar', '.osano-cm-window', '#ccc', '#iubenda-cs-banner',
+].join(',');
+
 function metaValues(doc, name) {
   const out = [];
   for (const m of doc.querySelectorAll('meta')) {
@@ -112,20 +120,29 @@ export function looksLikeChallenge(html) {
   const head = html.slice(0, 300000).toLowerCase();
   const titleMatch = head.match(/<title[^>]*>([^<]*)<\/title>/);
   const title = titleMatch ? titleMatch[1] : '';
-  if (/just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot/.test(title)) return true;
-  if (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery/.test(head) && head.length < 60000) return true;
+  if (/just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|making sure you.re not a bot/.test(title)) return true;
+  if (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery|pow-challenge|anubis/.test(head) && head.length < 60000) return true;
+  if (/security check/.test(title) && head.length < 30000) return true;
   return /enable javascript and cookies to continue|checking if the site connection is secure/.test(head);
 }
 
-// mode "article": Readability main content (falls back to full page when the
-// article is too short). mode "full": whole page body, good for tables,
-// journal metric pages and search results.
+// mode "article": Readability main content. It falls back to the full page
+// when the article is too short, or when a page that is not an article (a
+// journal's information hub, a list of links) has much more on it than
+// Readability kept. mode "full": whole page body, good for tables, journal
+// metric pages and search results.
 export function extractPage(html, url, mode = 'article') {
   const dom = new JSDOM(html, { url, virtualConsole: new VirtualConsole() });
   const doc = dom.window.document;
   const meta = readCitationMeta(doc);
+  const isArticle = Boolean(meta.doi || meta.journal || meta.pdfUrl || metaValues(doc, 'citation_title').length);
+  for (const el of doc.querySelectorAll('script,style,noscript,template')) el.remove();
+  // Cookie banners of the common consent tools are not page content.
+  for (const el of doc.querySelectorAll(CONSENT_SELECTORS)) el.remove();
   const bodyText = doc.body ? doc.body.textContent || '' : '';
-  const hints = paywallHints(bodyText);
+  const bodyLen = bodyText.replace(/\s+/g, ' ').trim().length;
+  // Paywall words on a non-article page are usually menu items ("Access options").
+  const hints = isArticle ? paywallHints(bodyText) : [];
   const pageTitle = (doc.title || '').trim();
 
   let contentHtml = null;
@@ -135,7 +152,8 @@ export function extractPage(html, url, mode = 'article') {
   if (mode === 'article') {
     const clone = new JSDOM(html, { url, virtualConsole: new VirtualConsole() }).window.document;
     const article = new Readability(clone, { charThreshold: 300 }).parse();
-    if (article && (article.textContent || '').trim().length >= 400) {
+    const len = article ? (article.textContent || '').replace(/\s+/g, ' ').trim().length : 0;
+    if (len >= 400 && (isArticle || len >= 1500 || bodyLen < len * 3)) {
       contentHtml = article.content;
       title = article.title || title;
     } else {
@@ -143,9 +161,17 @@ export function extractPage(html, url, mode = 'article') {
     }
   }
   if (!contentHtml) {
-    for (const el of doc.querySelectorAll('script,style,noscript,template,svg,iframe,link,meta')) el.remove();
+    for (const el of doc.querySelectorAll('svg,iframe,link,meta')) el.remove();
     for (const a of doc.querySelectorAll('a[href]')) a.setAttribute('href', a.href);
-    contentHtml = doc.body ? doc.body.innerHTML : '';
+    let root = doc.body;
+    // Automatic fallback from article mode: keep the page's main region when
+    // it marks one, which drops menus, login pop-ups and footers.
+    if (mode === 'article') {
+      const main = doc.querySelector('main, [role="main"], #main-content, #maincontent');
+      const mainLen = main ? (main.textContent || '').replace(/\s+/g, ' ').trim().length : 0;
+      if (mainLen >= 400 && mainLen >= bodyLen * 0.3) root = main;
+    }
+    contentHtml = root ? root.innerHTML : '';
   }
 
   let markdown = turndown.turndown(contentHtml || '');

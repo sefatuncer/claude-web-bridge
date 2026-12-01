@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { CDP_PORT, CHROME_PATH, HEADLESS, PROFILE_DIR, STAGING_DIR } from './config.js';
+import { CDP_PORT, CHROME_PATH, HEADLESS, HUMAN_WAIT_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
+import { log } from './log.js';
 
 // One shared Chrome (dedicated profile, debugging port on 127.0.0.1) serves
 // every agent on this machine. Each MCP server process attaches to it over
@@ -11,9 +12,38 @@ import { blockReason } from './policy.js';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The tab Chrome starts with, and the one left behind when the last agent is
+// done, shows this short note instead of an empty about:blank page. A new
+// agent takes such an idle tab over instead of opening another one.
+const IDLE_MARK = 'web-bridge-idle';
+const IDLE_URL =
+  'data:text/html;charset=utf-8,' +
+  encodeURIComponent(
+    `<!doctype html><!--${IDLE_MARK}--><title>web-bridge (idle)</title>` +
+      '<body style="font:15px system-ui,sans-serif;color:#333;margin:3em;max-width:38em">' +
+      '<p><b>claude-web-bridge</b></p>' +
+      '<p>AI agents on this computer open pages in this window. Nothing is open right now.</p>' +
+      '<p>It comes to the front only when a page needs you, for example a "Verify you are human" box. ' +
+      'You can leave it minimized or close it; it starts again when needed.</p>'
+  );
+// The window starts off-screen and is minimized as soon as the bridge attaches,
+// so starting Chrome does not flash an empty window. It is moved on-screen
+// whenever it has to be shown.
+const OFFSCREEN = -32000;
+
 let connecting = null;
 let page = null;
 let minimizeOnFirstPage = false;
+
+export function isIdleUrl(u) {
+  if (!u || u === 'about:blank') return true;
+  if (!u.startsWith('data:')) return false;
+  try {
+    return decodeURIComponent(u).includes(IDLE_MARK);
+  } catch {
+    return false;
+  }
+}
 
 export async function cdpVersion() {
   try {
@@ -75,7 +105,8 @@ async function launchChrome() {
     '--window-size=1280,900',
   ];
   if (HEADLESS) args.push('--headless=new');
-  args.push('about:blank');
+  else args.push(`--window-position=${OFFSCREEN},${OFFSCREEN}`);
+  args.push(IDLE_URL);
   const child = spawn(CHROME_PATH, args, { detached: true, stdio: 'ignore' });
   child.unref();
   for (let i = 0; i < 80; i++) {
@@ -108,10 +139,27 @@ export function getContext() {
   return connecting;
 }
 
+// Take over an idle tab. The claim is a flag set inside the page, so two
+// processes can never take the same tab.
+async function claimIdlePage(context) {
+  for (const p of context.pages()) {
+    if (p.isClosed() || !isIdleUrl(p.url()) || p.url() === 'about:blank') continue;
+    const ok = await p
+      .evaluate((pid) => {
+        if (window.__webBridgeOwner) return false;
+        window.__webBridgeOwner = pid;
+        return true;
+      }, process.pid)
+      .catch(() => false);
+    if (ok) return p;
+  }
+  return null;
+}
+
 export async function getPage() {
   const { context } = await getContext();
   if (page && !page.isClosed()) return page;
-  page = await context.newPage();
+  page = (await claimIdlePage(context)) || (await context.newPage());
   if (minimizeOnFirstPage) {
     minimizeOnFirstPage = false;
     await setWindowState(page, 'minimized').catch(() => {});
@@ -128,6 +176,12 @@ export async function setWindowState(p, windowState) {
   try {
     const { windowId } = await s.send('Browser.getWindowForTarget');
     await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState } });
+    if (windowState === 'normal') {
+      const { bounds } = await s.send('Browser.getWindowBounds', { windowId });
+      if (bounds.left < -10000 || bounds.top < -10000) {
+        await s.send('Browser.setWindowBounds', { windowId, bounds: { left: 80, top: 60, width: 1280, height: 900 } });
+      }
+    }
   } finally {
     await s.detach().catch(() => {});
   }
@@ -144,9 +198,19 @@ export async function getWindowState(p) {
   }
 }
 
+async function showWindow(p) {
+  await setWindowState(p, 'normal').catch(() => {});
+  await p.bringToFront().catch(() => {});
+}
+
+// On exit: close this process's tab, or, if it is the last one, turn it back
+// into the idle tab so the window stays and the next agent reuses it.
 export async function closeOwnPage() {
   const p = currentPage();
-  if (p) await p.close().catch(() => {});
+  if (!p) return;
+  const others = p.context().pages().filter((x) => x !== p && !x.isClosed());
+  if (others.length) await p.close().catch(() => {});
+  else await p.goto(IDLE_URL).catch(() => {});
 }
 
 // Serialise tool calls within one process: they share one tab.
@@ -157,20 +221,85 @@ export function withLock(fn) {
   return run;
 }
 
-export async function detectChallenge(p) {
+// What kind of bot check the tab shows, if any:
+//   'none'   - a normal page
+//   'auto'   - a check that a real browser passes by itself (Cloudflare,
+//              DDoS-Guard, proof-of-work pages such as Anubis)
+//   'passed' - the check reports success and the site is about to respond
+//   'user'   - a check that wants a person: "Verify you are human" checkbox,
+//              press-and-hold, image CAPTCHA
+export async function challengeState(p) {
   try {
     return await p.evaluate(() => {
       const title = (document.title || '').toLowerCase();
       const body = (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase();
       const html = document.documentElement.outerHTML.slice(0, 300000);
-      if (/just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|bir dakika/.test(title)) return true;
-      if (/verify you are human|enable javascript and cookies to continue|checking if the site connection is secure|press & hold|unusual traffic from your computer/.test(body)) return true;
-      if (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) && body.length < 1500) return true;
-      return false;
+      const short = body.length < 1500;
+      const hit =
+        /just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|bir dakika|making sure you.re not a bot/.test(title) ||
+        /verify you are human|nsan olduğunuzu doğrulayın|enable javascript and cookies to continue|checking if the site connection is secure|performing security verification|güvenlik doğrulaması yapılıyor|press & hold|basılı tutun|unusual traffic from your computer/.test(body) ||
+        (short &&
+          (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) ||
+            /security check|güvenlik kontrolü/.test(title) ||
+            /proof[- ]of[- ]work|verif(y|ying) your connection|solution found/.test(body) ||
+            /pow-challenge|\.within\.website/.test(location.href)));
+      if (!hit) return 'none';
+      if (/verification successful|doğrulama başarılı|waiting for .{1,80} to respond|yanıt vermesi bekleniyor|solution found/.test(body)) return 'passed';
+      if (/verify you are human|nsan olduğunuzu doğrulayın|press & hold|basılı tutun|i.m not a robot|robot değilim|select all (images|squares)/.test(body)) return 'user';
+      return 'auto';
     });
   } catch {
-    return false;
+    return 'none';
   }
+}
+
+export async function detectChallenge(p) {
+  return (await challengeState(p)) !== 'none';
+}
+
+// Cookie banners: press the banner's own "Reject all" / "Necessary only"
+// button, never "Accept". The choice is stored in the bridge profile, so the
+// banner does not come back on that site. Bot-check and login cookies are
+// not affected.
+const CONSENT_FRAME = /consent|cmp|privacy-?mgmt|sourcepoint|trustarc|cookiebot|usercentrics|didomi|onetrust/i;
+export async function dismissConsent(p) {
+  const finder = () => {
+    const REJECT = /^(reject all( cookies)?|reject( cookies)?|decline( all)?|deny( all)?|refuse( all)?|(use )?(only )?necessary (cookies )?only|only (strictly )?necessary( cookies)?|necessary only|essential (cookies )?only|accept (only )?(essential|necessary)( cookies)?|continue without accepting|tümünü reddet|reddet|tümünü reddedin|yalnızca (zorunlu|gerekli)( çerezler)?|sadece (zorunlu|gerekli)( çerezler)?)$/i;
+    const CTX = /cookie|consent|gdpr|privacy|cmp|onetrust|didomi|usercentrics|cybot|çerez/;
+    const roots = [document];
+    for (const el of document.querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+    for (const root of roots) {
+      for (const b of root.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]')) {
+        const t = (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length > 60 || !REJECT.test(t)) continue;
+        const r = b.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        let inBanner = root !== document || CTX.test(location.href);
+        for (let n = b, i = 0; !inBanner && n && i < 10; i++, n = n.parentElement) {
+          const cls = typeof n.className === 'string' ? n.className : '';
+          inBanner = CTX.test(`${n.id || ''} ${cls} ${n.getAttribute('aria-label') || ''}`.toLowerCase());
+        }
+        if (!inBanner) {
+          const box = b.closest('[role="dialog"], dialog, [aria-modal="true"]');
+          inBanner = Boolean(box && /cookie|çerez/i.test((box.innerText || '').slice(0, 3000)));
+        }
+        if (!inBanner) continue;
+        b.click();
+        return t;
+      }
+    }
+    return null;
+  };
+  for (const f of p.frames()) {
+    if (f !== p.mainFrame() && !CONSENT_FRAME.test(f.url())) continue;
+    const clicked = await f.evaluate(finder).catch(() => null);
+    if (clicked) {
+      await p.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+      await settle(p, { maxMs: 3000, quietMs: 500 });
+      return clicked;
+    }
+  }
+  return null;
 }
 
 // Single-page apps (JCR, MJL, Scopus) change content without a new load
@@ -196,39 +325,82 @@ export function assertAllowed(url) {
   if (reason) throw new Error(`Blocked: ${reason}`);
 }
 
-// Navigate the process tab. Waits briefly for bot checks that a real browser
-// passes on its own; never tries to solve one. If a check remains, the caller
-// tells the agent to hand the window to the user (web_open).
-export async function navigate(p, url, { challengeWaitMs = 12000 } = {}) {
+// Where an old http:// address ends up. Chrome's HTTPS upgrade can refuse a
+// plain-http page that only redirects (net::ERR_BLOCKED_BY_CLIENT).
+async function httpRedirectTarget(url) {
+  let u = url;
+  for (let i = 0; i < 6; i++) {
+    let r;
+    try {
+      r = await fetch(u, { redirect: 'manual', headers: { 'User-Agent': FETCH_USER_AGENT }, signal: AbortSignal.timeout(10000) });
+    } catch {
+      return null;
+    }
+    const loc = r.headers.get('location');
+    if (r.status < 300 || r.status >= 400 || !loc) return u;
+    u = new URL(loc, u).toString();
+    if (u.startsWith('https:')) return u;
+  }
+  return u;
+}
+
+async function goto(p, url) {
+  try {
+    return await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  } catch (e) {
+    if (/ERR_BLOCKED_BY_CLIENT/.test(String(e.message)) && url.startsWith('http:')) {
+      const next = await httpRedirectTarget(url);
+      if (next && next !== url && next.startsWith('https:')) {
+        assertAllowed(next);
+        return p.goto(next, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      }
+      throw new Error(`Chrome refused the insecure address ${url}. Try the https:// address of the site.`);
+    }
+    throw e;
+  }
+}
+
+// Navigate the process tab. Bot checks that a real browser passes on its own
+// get time to finish, in a visible window because they do not run in a
+// minimized one. A check that wants a click brings the window to the front
+// and waits for the user. The bridge never clicks or solves a check itself.
+//   stopWhen: callback that ends the waiting early (a download has started).
+export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = HUMAN_WAIT_MS, stopWhen = () => false } = {}) {
   assertAllowed(url);
   let response = null;
   try {
-    response = await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    response = await goto(p, url);
   } catch (e) {
     if (/Download is starting|net::ERR_ABORTED/.test(String(e.message))) return { download: true, status: null, finalUrl: url, challenge: false };
     throw e;
   }
   await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
-  let challenge = await detectChallenge(p);
-  // Automatic bot checks only run in a tab that is actually rendered, which a
-  // minimized window is not. Show the window for the check, then hide it again.
-  let restored = false;
-  if (challenge && challengeWaitMs > 0 && !HEADLESS) {
-    if ((await getWindowState(p).catch(() => null)) === 'minimized') {
-      await setWindowState(p, 'normal').catch(() => {});
-      restored = true;
+  let state = await challengeState(p);
+  let shown = false;
+  if (state !== 'none' && challengeWaitMs > 0 && !HEADLESS) {
+    shown = (await getWindowState(p).catch(() => null)) !== 'normal';
+    await showWindow(p);
+  }
+  const waitWhile = async (ms, cond) => {
+    const t0 = Date.now();
+    while (cond() && !stopWhen() && Date.now() - t0 < ms) {
+      await sleep(1000);
+      state = await challengeState(p);
     }
-    await p.bringToFront().catch(() => {});
+  };
+  if (challengeWaitMs > 0) await waitWhile(challengeWaitMs, () => state !== 'none');
+  if (state !== 'none' && state !== 'passed' && !stopWhen() && challengeWaitMs > 0 && humanWaitMs > 0 && !HEADLESS) {
+    log('bot-check', p.url(), { kind: state, waitingForUserSeconds: Math.round(humanWaitMs / 1000) });
+    await showWindow(p);
+    await waitWhile(humanWaitMs, () => state !== 'none' && state !== 'passed');
+    if (state === 'passed') await waitWhile(15000, () => state !== 'none');
   }
-  const t0 = Date.now();
-  while (challenge && Date.now() - t0 < challengeWaitMs) {
-    await sleep(1000);
-    challenge = await detectChallenge(p);
-  }
-  if (restored && !challenge) await setWindowState(p, 'minimized').catch(() => {});
+  const challenge = state !== 'none' && !stopWhen();
+  if (shown && !challenge) await setWindowState(p, 'minimized').catch(() => {});
   if (!challenge) {
     await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
     await settle(p, { maxMs: 6000 });
+    await dismissConsent(p).catch(() => null);
   }
   const finalUrl = p.url();
   const reason = blockReason(finalUrl);
@@ -236,7 +408,7 @@ export async function navigate(p, url, { challengeWaitMs = 12000 } = {}) {
     await p.goto('about:blank').catch(() => {});
     throw new Error(`Blocked after redirect: ${reason}`);
   }
-  return { status: response ? response.status() : null, finalUrl, challenge, download: false };
+  return { status: response ? response.status() : null, finalUrl, challenge, challengeKind: challenge ? state : null, download: false };
 }
 
 async function mainFrameId(p) {
@@ -250,7 +422,10 @@ async function mainFrameId(p) {
 }
 
 // Runs `trigger` (a navigation or click) and captures a download started by
-// this process's tab. Files land in STAGING_DIR/<guid>.
+// this process's tab. Files land in STAGING_DIR/<guid>. The trigger gets a
+// callback that turns true once a download has begun, so a navigation can
+// stop waiting on a bot-check page whose success turned into a download.
+// startTimeoutMs may be a function of the trigger's result.
 export async function captureDownload(p, trigger, { startTimeoutMs = 15000, timeoutMs = 120000 } = {}) {
   const { browser } = await getContext();
   const frameId = await mainFrameId(p).catch(() => null);
@@ -275,17 +450,26 @@ export async function captureDownload(p, trigger, { startTimeoutMs = 15000, time
     });
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: STAGING_DIR, eventsEnabled: true });
     let triggerError = null;
-    await trigger().catch((e) => {
-      triggerError = e;
-    });
+    let result = null;
+    await Promise.resolve()
+      .then(() => trigger(() => !!guid))
+      .then(
+        (r) => {
+          result = r;
+        },
+        (e) => {
+          triggerError = e;
+        }
+      );
+    const startWait = typeof startTimeoutMs === 'function' ? startTimeoutMs(result) : startTimeoutMs;
     const t0 = Date.now();
-    while (!guid && Date.now() - t0 < startTimeoutMs) await sleep(200);
-    if (!guid) return { started: false, triggerError };
+    while (!guid && Date.now() - t0 < startWait) await sleep(200);
+    if (!guid) return { started: false, triggerError, result };
     const t1 = Date.now();
     while (!finished && !failed && Date.now() - t1 < timeoutMs) await sleep(250);
     if (failed) throw new Error(failed);
     if (!finished) throw new Error('download timed out');
-    return { started: true, file: path.join(STAGING_DIR, guid), suggestedFilename, url: downloadUrl };
+    return { started: true, file: path.join(STAGING_DIR, guid), suggestedFilename, url: downloadUrl, result };
   } finally {
     await cdp.detach().catch(() => {});
   }

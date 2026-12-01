@@ -1,6 +1,6 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { FETCH_USER_AGENT } from './config.js';
 import { normalizeTarget, pace } from './policy.js';
+import { getJson } from './openapi.js';
 import { getPage, navigate, assertAllowed } from './browser.js';
 import { readCitationMeta, findAbstract, pageKeywords, paywallHints } from './extract.js';
 import { findOaCopies, doiFromUrl } from './oa.js';
@@ -9,15 +9,6 @@ import { findOaCopies, doiFromUrl } from './oa.js';
 // (Crossref), the abstract and anything else the publisher shows openly.
 // The publisher page comes first; open metadata services fill the gaps when
 // the page is blocked or shows no abstract. All requests are anonymous.
-
-async function getJson(url) {
-  try {
-    const r = await fetch(url, { headers: { 'User-Agent': FETCH_USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-    return r.ok ? await r.json() : null;
-  } catch {
-    return null;
-  }
-}
 
 const clean = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -74,7 +65,8 @@ export async function paperInfo({ paper }) {
   try {
     const p = await getPage();
     await pace(url);
-    const nav = await navigate(p, url, { challengeWaitMs: 10000 });
+    // Open sources fill in when the page is behind a check, so no waiting for a click here.
+    const nav = await navigate(p, url, { challengeWaitMs: 12000, humanWaitMs: 0 });
     if (nav.challenge) {
       pageNote = `bot check at ${nav.finalUrl} (open data used instead)`;
     } else if (!nav.download) {

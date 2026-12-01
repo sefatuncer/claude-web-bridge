@@ -1,15 +1,9 @@
-import { FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
+import { getJson } from './openapi.js';
 
 // Legal open copies of a paper (repository versions, preprints, PMC), found
 // through OpenAlex and Semantic Scholar. Requests are anonymous: no e-mail,
 // no API key.
-
-async function getJson(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': FETCH_USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
-}
 
 export function doiFromUrl(url) {
   try {
@@ -47,6 +41,20 @@ export async function findOaCopies(doi) {
     if (ids.PubMedCentral) add(`https://pmc.ncbi.nlm.nih.gov/articles/PMC${ids.PubMedCentral}/`, 'PubMed Central', null);
   } catch {
     // rate limited or unknown
+  }
+
+  // Europe PMC: open-access biomedical papers, PDFs without a bot check.
+  try {
+    const ep = await getJson(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22${encodeURIComponent(doi)}%22&resultType=core&format=json`);
+    const r = ep.resultList.result[0];
+    if (r && r.doi && r.doi.toLowerCase() === doi.toLowerCase()) {
+      for (const f of (r.fullTextUrlList && r.fullTextUrlList.fullTextUrl) || []) {
+        if (f.availabilityCode === 'OA' && f.documentStyle === 'pdf') add(f.url, `Europe PMC (${f.site})`, null);
+      }
+      if (r.pmcid && r.isOpenAccess === 'Y') add(`https://pmc.ncbi.nlm.nih.gov/articles/${r.pmcid}/`, 'PubMed Central', null);
+    }
+  } catch {
+    // not in Europe PMC
   }
 
   // Prefer direct PDFs, then the published version.

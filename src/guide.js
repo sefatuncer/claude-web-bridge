@@ -1,19 +1,19 @@
-import { FETCH_USER_AGENT } from './config.js';
 import { getPage, navigate } from './browser.js';
 import { pace, normalizeTarget, blockReason } from './policy.js';
+import { findJournal, recentDoi, isIssn, normIssn, openAlexLimited, OPENALEX_PAUSED_NOTE } from './openapi.js';
 
 // Finds a journal's author guidelines ("Guide for Authors", "Submission
-// guidelines", "Yazım kuralları"). Known publisher URL patterns first, then
-// the best matching link on the journal home page.
+// guidelines", "Yazım kuralları"). Starts from the journal's homepage, or,
+// when there is no usable one, from a recent article of the journal. On each
+// start page: known publisher URL patterns first, then the best matching link.
 
-const ISSN_RE = /^\d{4}-?\d{3}[\dxX]$/;
 const GUIDE_LINK = [
-  [/guide for authors|author guidelines|guidelines for authors|instructions (for|to) authors|author instructions|submission guidelines|yazım kuralları|yazim kurallari|yazar rehberi/i, 10],
-  [/information for authors|preparing your (manuscript|paper|submission)|manuscript preparation|author information|submission instructions/i, 7],
+  [/guide (for|to) authors|author'?s? guidelines|guidelines (for|to) authors|instructions? (for|to) authors|author instructions|information (for|to) authors|submission guidelines|yazım kuralları|yazim kurallari|yazar rehberi|yazarlara bilgi|yazarlara yönelik/i, 10],
+  [/preparing your (manuscript|paper|submission)|manuscript preparation|author information|submission instructions|notes (for|to) contributors/i, 7],
   [/for authors|yazarlar için|submit (a|your) (manuscript|paper)/i, 3],
 ];
 
-function patternCandidates(finalUrl) {
+export function patternCandidates(finalUrl) {
   let u;
   try {
     u = new URL(finalUrl);
@@ -29,7 +29,9 @@ function patternCandidates(finalUrl) {
   if (h === 'frontiersin.org' && (m = p.match(/^\/journals\/([^/]+)/))) return [`https://www.frontiersin.org/journals/${m[1]}/for-authors/author-guidelines`];
   if (h === 'tandfonline.com' && (m = p.match(/\/(?:toc|journals)\/([a-z0-9]+)/i))) return [`https://www.tandfonline.com/action/authorSubmission?journalCode=${m[1]}&page=instructions`];
   if (h === 'journals.sagepub.com' && (m = p.match(/\/(?:home|toc)\/([a-z0-9]+)/i))) return [`https://journals.sagepub.com/author-instructions/${m[1].toUpperCase()}`];
-  if (h === 'academic.oup.com' && (m = p.match(/^\/([^/]+)/))) return [`https://academic.oup.com/${m[1]}/pages/General_Instructions`];
+  if (h === 'academic.oup.com' && (m = p.match(/^\/([a-z0-9-]+)(?:\/|$)/i)) && !/^(journals|pages|search-results|my-account|books)$/i.test(m[1])) {
+    return [`https://academic.oup.com/${m[1]}/pages/General_Instructions`];
+  }
   if (h === 'dergipark.org.tr' && (m = p.match(/\/pub\/([^/]+)/))) return [`https://dergipark.org.tr/tr/pub/${m[1]}/writing-rules`];
   if (h === 'onlinelibrary.wiley.com' && (m = p.match(/\/journal\/(\d{7}[\dX])/i))) {
     return [`https://onlinelibrary.wiley.com/page/journal/${m[1]}/homepage/author-guidelines`, `https://onlinelibrary.wiley.com/page/journal/${m[1]}/homepage/forauthors.html`];
@@ -37,23 +39,16 @@ function patternCandidates(finalUrl) {
   return [];
 }
 
-async function openAlexJournal(q) {
-  const get = async (url) => {
-    try {
-      const r = await fetch(url, { headers: { 'User-Agent': FETCH_USER_AGENT }, signal: AbortSignal.timeout(15000) });
-      return r.ok ? r.json() : null;
-    } catch {
-      return null;
-    }
-  };
-  if (ISSN_RE.test(q)) {
-    const issn = (q.includes('-') ? q : `${q.slice(0, 4)}-${q.slice(4)}`).toUpperCase();
-    return get(`https://api.openalex.org/sources/issn:${issn}`);
+// OpenAlex sometimes lists a publisher's catalogue page instead of the journal.
+export function usableHome(url) {
+  try {
+    const u = new URL(url);
+    if (/\/browse\/|journals-and-books|\/search\b|\/catalog/i.test(u.pathname)) return false;
+    if (u.pathname.replace(/\/+$/, '') === '' && /sciencedirect|springer|wiley|tandfonline|sagepub|oup\.com|mdpi|frontiersin|elsevier|cambridge/.test(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
   }
-  const j = await get(`https://api.openalex.org/sources?search=${encodeURIComponent(q)}&per-page=8`);
-  if (!j || !j.results || !j.results.length) return null;
-  const lower = q.toLowerCase();
-  return j.results.find((s) => (s.display_name || '').toLowerCase() === lower) || j.results.find((s) => s.type === 'journal') || j.results[0];
 }
 
 async function looksLikeGuide(p) {
@@ -66,19 +61,36 @@ async function looksLikeGuide(p) {
   });
 }
 
-async function bestGuideLink(p) {
-  const links = await p.evaluate(() =>
+async function pageLinks(p) {
+  return p.evaluate(() =>
     [...document.querySelectorAll('a[href]')].map((a) => ({ href: a.href, text: `${a.innerText || ''} ${a.getAttribute('aria-label') || ''} ${a.getAttribute('title') || ''}`.replace(/\s+/g, ' ').trim() }))
   );
+}
+
+async function bestGuideLink(p) {
   let best = null;
-  for (const l of links) {
+  for (const l of await pageLinks(p)) {
     if (!/^https?:/.test(l.href) || l.text.length > 80) continue;
     let score = 0;
     for (const [re, s] of GUIDE_LINK) if (re.test(l.text)) score = Math.max(score, s);
-    if (/guide-for-authors|author-guidelines|instructions|submission-guidelines|writing-rules|forauthors/i.test(l.href)) score += 2;
+    if (/guide-for-authors|author-guidelines|instructions|submission-guidelines|writing-rules|forauthors|information[_-](to|for)[_-]authors/i.test(l.href)) score += 2;
     if (score > 0 && (!best || score > best.score)) best = { ...l, score };
   }
   return best;
+}
+
+// On an article page: the link to the journal's own home, if it is on a
+// publisher whose guide URL pattern is known.
+export async function journalHomeLink(p, name) {
+  const host = new URL(p.url()).hostname;
+  const links = (await pageLinks(p)).filter((l) => /^https?:/.test(l.href) && new URL(l.href).hostname === host && patternCandidates(l.href).length);
+  if (!links.length) return null;
+  const n = (name || '').toLowerCase();
+  const named = n && links.find((l) => l.text.toLowerCase().includes(n));
+  if (named) return named.href;
+  // Links to several journals (a catalogue page): do not guess.
+  const journals = new Set(links.map((l) => patternCandidates(l.href)[0]));
+  return journals.size === 1 ? links[0].href : null;
 }
 
 async function tryUrl(p, url) {
@@ -89,44 +101,86 @@ async function tryUrl(p, url) {
   return looksLikeGuide(p);
 }
 
+// Looks for the guide starting from one page (journal home or article).
+async function fromStart(p, start, name, tried) {
+  await pace(start);
+  let nav;
+  try {
+    nav = await navigate(p, start);
+  } catch (e) {
+    tried.push(`${start} (${String(e.message).split('\n')[0].slice(0, 80)})`);
+    return null;
+  }
+  const startFinal = nav.finalUrl;
+  if (!usableHome(startFinal)) {
+    tried.push(`${start} (ends on the catalogue page ${startFinal})`);
+    return null;
+  }
+  let cands = patternCandidates(startFinal);
+  if (!cands.length && nav.challenge) cands = patternCandidates(start);
+  if (!cands.length && !nav.challenge) {
+    const home = await journalHomeLink(p, name);
+    if (home) cands = patternCandidates(home);
+  }
+  for (const c of cands) {
+    if (tried.includes(c)) continue;
+    tried.push(c);
+    if (await tryUrl(p, c)) return { url: p.url(), how: 'publisher URL pattern', home: startFinal };
+  }
+  if (nav.challenge) {
+    tried.push(`${startFinal} (bot check)`);
+    return null;
+  }
+
+  if (p.url() !== startFinal) await navigate(p, startFinal);
+  const link = await bestGuideLink(p);
+  if (link && !tried.includes(link.href)) {
+    tried.push(link.href);
+    if (await tryUrl(p, link.href)) return { url: p.url(), how: `link "${link.text}" on ${startFinal}`, home: startFinal };
+    // Some sites put a second hub page in between ("For authors" -> "Author guidelines").
+    const inner = await bestGuideLink(p);
+    if (inner && !tried.includes(inner.href) && inner.score >= 7) {
+      tried.push(inner.href);
+      if (await tryUrl(p, inner.href)) return { url: p.url(), how: `link "${inner.text}"`, home: startFinal };
+    }
+  }
+  return null;
+}
+
 // Returns { url, how, journal } or throws with what was tried.
 export async function findGuide({ journal, homepage }) {
   const q = String(journal || '').trim();
+  const issn = isIssn(q) ? normIssn(q) : null;
   let home = homepage || null;
-  let name = null;
+  let src = null;
   if (!home && /^https?:\/\/|^www\./i.test(q)) home = q;
   if (!home) {
-    const src = await openAlexJournal(q);
-    if (!src) throw new Error(`Journal "${q}" not found in OpenAlex. Pass homepage= with the journal's page.`);
-    name = src.display_name;
-    home = src.homepage_url;
-    if (!home) throw new Error(`OpenAlex has no homepage for ${name}. Pass homepage= with the journal's page.`);
+    src = await findJournal(q);
+    if (src && src.homepage_url && usableHome(src.homepage_url)) home = src.homepage_url;
   }
-  home = normalizeTarget(home);
+  const name = (src && src.display_name) || null;
   const p = await getPage();
   const tried = [];
 
-  await pace(home);
-  const nav = await navigate(p, home);
-  if (nav.challenge) throw new Error(`Bot check on the journal page ${nav.finalUrl}; ask the user to pass it via web_open, then retry.`);
-  const homeFinal = nav.finalUrl;
-
-  for (const c of patternCandidates(homeFinal)) {
-    tried.push(c);
-    if (await tryUrl(p, c)) return { url: p.url(), how: 'publisher URL pattern', journal: name, home: homeFinal };
+  if (home) {
+    const found = await fromStart(p, normalizeTarget(home), name, tried);
+    if (found) return { ...found, journal: name };
   }
-
-  if (p.url() !== homeFinal) await navigate(p, homeFinal);
-  const link = await bestGuideLink(p);
-  if (link) {
-    tried.push(link.href);
-    if (await tryUrl(p, link.href)) return { url: p.url(), how: `link "${link.text}" on the journal page`, journal: name, home: homeFinal };
-    // Some sites put a second hub page in between ("For authors" -> "Author guidelines").
-    const inner = await bestGuideLink(p);
-    if (inner && inner.href !== link.href && inner.score >= 7) {
-      tried.push(inner.href);
-      if (await tryUrl(p, inner.href)) return { url: p.url(), how: `link "${inner.text}"`, journal: name, home: homeFinal };
+  // No usable homepage, or nothing there: a recent article sits on the real site.
+  if (!homepage && (src || issn)) {
+    const doi = await recentDoi(src || { issn: [issn] });
+    if (doi) {
+      const found = await fromStart(p, `https://doi.org/${doi}`, name, tried);
+      if (found) return { ...found, how: `${found.how} (via a recent article, doi:${doi})`, journal: name };
+    } else {
+      tried.push('no recent article found in OpenAlex or Crossref');
     }
   }
-  throw new Error(`No author guidelines found from ${homeFinal}. Tried: ${tried.join(', ') || 'nothing matched'}. Use web_snapshot on the journal page to look for it.`);
+  if (!home && !src && !issn) {
+    throw new Error(`Journal "${q}" not found in Crossref or OpenAlex. Pass its ISSN, or homepage= with the journal's page.${openAlexLimited() ? ` ${OPENALEX_PAUSED_NOTE}` : ''}`);
+  }
+  throw new Error(
+    `No author guidelines found${name ? ` for ${name}` : ''}. Tried: ${tried.join(', ') || 'nothing matched'}. ` +
+      'Open the journal page with web_read and look for the link (web_snapshot shows all links), or pass homepage=.'
+  );
 }

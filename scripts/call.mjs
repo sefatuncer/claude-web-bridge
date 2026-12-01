@@ -1,13 +1,17 @@
 // Test client: starts the bridge MCP server over stdio and calls tools in order.
 //   node scripts/call.mjs                         -> list tools
 //   node scripts/call.mjs web_read "{\"url\":\"https://example.org\"}" web_status "{}"
+// WEB_BRIDGE_* variables are passed on, so a test can use its own port and
+// data folder (WEB_BRIDGE_CDP_PORT, WEB_BRIDGE_DATA_DIR) next to a running bridge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(here, '..', 'src', 'server.js')], stderr: 'inherit' });
+const env = { ...getDefaultEnvironment() };
+for (const [k, v] of Object.entries(process.env)) if (k.startsWith('WEB_BRIDGE_')) env[k] = v;
+const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(here, '..', 'src', 'server.js')], env, stderr: 'inherit' });
 const client = new Client({ name: 'bridge-test', version: '0.0.1' });
 await client.connect(transport);
 

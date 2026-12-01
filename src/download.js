@@ -55,19 +55,31 @@ function metaFromHtml(html, url) {
 }
 
 // Find a PDF link on the landing page when citation_pdf_url is missing.
+// Links in the site's menus and footer (policies, forms, brochures) are never
+// the paper.
 async function findPdfLink(p) {
   return p.evaluate(() => {
+    const inSiteChrome = (el) => {
+      for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+        const tag = n.tagName.toLowerCase();
+        const role = n.getAttribute('role') || '';
+        if (tag === 'nav' || tag === 'footer' || /(^|-)(footer|navbar|nav)$/.test(tag) || /^(navigation|contentinfo|banner|menu|menubar)$/.test(role)) return true;
+        if (/(^|[\s_-])(site-?footer|page-?footer|footer|navbar|main-?nav|site-?nav|breadcrumb)([\s_-]|$)/i.test(`${n.id || ''} ${typeof n.className === 'string' ? n.className : ''}`)) return true;
+      }
+      return false;
+    };
     const cands = [];
     for (const a of document.querySelectorAll('a[href]')) {
       const text = `${a.innerText || ''} ${a.getAttribute('aria-label') || ''} ${a.getAttribute('title') || ''}`.toLowerCase();
       const href = a.href;
-      if (!/^https?:/.test(href)) continue;
+      if (!/^https?:/.test(href) || inSiteChrome(a)) continue;
       let score = 0;
       if (/\.pdf($|[?#])/i.test(href)) score += 3;
       if (/\/(pdf|epdf|pdfdirect|pdfft|stamp)\b/i.test(href)) score += 2;
       if (/\bpdf\b/.test(text)) score += 2;
-      if (/download/.test(text)) score += 1;
-      if (/supplement|appendix|figure|citation|ris|bibtex/.test(text)) score -= 3;
+      if (/download|indir/.test(text)) score += 1;
+      if (/supplement|appendix|figure|citation|ris|bibtex|ek dosya/.test(text)) score -= 3;
+      if (/polic|politika|yönerge|brochure|broşür|catalog|katalog|agreement|sözleşme|annual report|faaliyet raporu/.test(text)) score -= 5;
       if (score >= 2) cands.push({ href, score });
     }
     for (const f of document.querySelectorAll('iframe[src], embed[src], object[data]')) {
@@ -117,6 +129,8 @@ export async function downloadFile(opts) {
           ...opts,
           target: c.url,
           noOpenAccessFallback: true,
+          humanWaitMs: 0, // several copies may be tried; do not stop at each for a click
+
           filename: opts.filename || `${doi.replace(/\//g, '_')}${notPublished ? `_${c.version}` : ''}.pdf`,
         });
         return {
@@ -137,7 +151,7 @@ export async function downloadFile(opts) {
   }
 }
 
-async function downloadOnce(url, { dir, filename, expect = 'pdf' }, info) {
+async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs }, info) {
   const quota = checkDownloadQuota(url);
   if (quota) throw new Error(quota);
   const outDir = dir ? path.resolve(dir) : DEFAULT_DOWNLOAD_DIR;
@@ -179,7 +193,11 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf' }, info) {
   // B. The user's bridge browser (cookies, institutional session, JS).
   const p = await getPage();
   await pace(url);
-  const first = await captureDownload(p, () => navigate(p, url), { startTimeoutMs: 2500 });
+  // A PDF behind a bot check becomes a download once the check passes; the
+  // navigation stops waiting as soon as that happens.
+  const first = await captureDownload(p, (started) => navigate(p, url, { stopWhen: started, humanWaitMs }), {
+    startTimeoutMs: (nav) => (nav && nav.download ? 15000 : 2500),
+  });
   if (first.started) {
     const dest = moveFile(first.file, outDir, chooseName({ filename, info, url, suggested: first.suggestedFilename, expectPdf }));
     if (expectPdf && !isPdf(fs.readFileSync(dest).subarray(0, 1024))) {
@@ -197,6 +215,9 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf' }, info) {
   const landing = p.url();
   Object.assign(info, metaFromHtml(await p.content(), landing));
   let pdfUrl = info.pdfUrl || (await findPdfLink(p));
+  if (pdfUrl && !info.pdfUrl) {
+    info.note = 'The site does not declare its PDF, so the link was picked from the page. Check the first page to confirm it is the right paper.';
+  }
   if (!pdfUrl) {
     const hints = paywallHints(await p.evaluate(() => document.body.innerText));
     throw new Error(
@@ -220,7 +241,7 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf' }, info) {
 
   // B2. Real navigation in the tab (JS redirects, signed CDN links).
   for (let hop = 0; hop < 2 && pdfUrl; hop++) {
-    const nav = await captureDownload(p, () => navigate(p, pdfUrl, { challengeWaitMs: 15000 }), { startTimeoutMs: 15000 });
+    const nav = await captureDownload(p, (started) => navigate(p, pdfUrl, { stopWhen: started, humanWaitMs }), { startTimeoutMs: 15000 });
     if (nav.started) {
       const dest = moveFile(nav.file, outDir, chooseName({ filename, info, url: pdfUrl, suggested: nav.suggestedFilename, expectPdf }));
       if (expectPdf && !isPdf(fs.readFileSync(dest).subarray(0, 1024))) {

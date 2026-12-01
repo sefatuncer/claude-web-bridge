@@ -1,6 +1,7 @@
-import { FETCH_USER_AGENT } from './config.js';
 import { getPage, navigate } from './browser.js';
 import { pace, normalizeTarget, blockReason } from './policy.js';
+import { findJournal, recentDoi, openAlexLimited, OPENALEX_PAUSED_NOTE } from './openapi.js';
+import { usableHome, journalHomeLink } from './guide.js';
 
 // Journal metrics from sources that need no subscription:
 //  - OpenAlex (open data): identity, publisher, homepage, citation stats
@@ -10,24 +11,6 @@ import { pace, normalizeTarget, blockReason } from './policy.js';
 
 const ISSN_RE = /^\d{4}-?\d{3}[\dxX]$/;
 const METRIC_RE = /impact factor|journal rank|\bJCR\b|journal citation reports?|quartile|\bQ[1-4]\b|citescore|\bSJR\b|\bSNIP\b/i;
-
-async function getJson(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': FETCH_USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-  if (!r.ok) return null;
-  return r.json();
-}
-
-async function openAlexSource(query) {
-  const q = query.trim();
-  if (ISSN_RE.test(q)) {
-    const issn = (q.includes('-') ? q : `${q.slice(0, 4)}-${q.slice(4)}`).toUpperCase();
-    return getJson(`https://api.openalex.org/sources/issn:${issn}`);
-  }
-  const j = await getJson(`https://api.openalex.org/sources?search=${encodeURIComponent(q)}&per-page=8`);
-  if (!j || !j.results || !j.results.length) return null;
-  const lower = q.toLowerCase();
-  return j.results.find((s) => (s.display_name || '').toLowerCase() === lower) || j.results.find((s) => s.type === 'journal') || j.results[0];
-}
 
 export function metricSnippets(text) {
   const lines = text.split(/\n+/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -75,25 +58,54 @@ async function masterJournalList(p, issns) {
   return { status: 'not found' };
 }
 
+// The journal's page on the publisher site: the given or listed homepage, or,
+// when that is missing or ends on a catalogue page, the journal page linked
+// from a recent article of the journal.
+async function publisherJournalPage(p, src, homepage) {
+  const listed = homepage || (src && src.homepage_url);
+  if (listed) {
+    const home = normalizeTarget(listed);
+    if (!blockReason(home)) {
+      const r = await pageText(p, home);
+      if (r.challenge || homepage || usableHome(r.finalUrl)) return r;
+    }
+  }
+  const doi = src && (await recentDoi(src));
+  if (!doi) return null;
+  const art = await pageText(p, `https://doi.org/${doi}`);
+  if (art.challenge) return art;
+  const link = await journalHomeLink(p, src.display_name);
+  if (link && !blockReason(link)) {
+    const r = await pageText(p, link);
+    return { ...r, via: `journal page linked from a recent article, doi:${doi}` };
+  }
+  return { ...art, via: `a recent article, doi:${doi}` };
+}
+
 export async function journalMetrics({ journal, homepage }) {
   const lines = [];
-  const src = await openAlexSource(journal);
-  const issns = src && src.issn ? src.issn : ISSN_RE.test(journal.trim()) ? [journal.trim()] : [];
+  const src = await findJournal(journal);
+  const issns = src && src.issn && src.issn.length ? src.issn : ISSN_RE.test(journal.trim()) ? [journal.trim()] : [];
 
   if (src) {
-    const st = src.summary_stats || {};
-    lines.push(`Journal: ${src.display_name}${src.issn ? ` (ISSN ${src.issn.join(', ')})` : ''}`);
+    lines.push(`Journal: ${src.display_name}${issns.length ? ` (ISSN ${issns.join(', ')})` : ''}`);
     if (src.host_organization_name) lines.push(`Publisher: ${src.host_organization_name}`);
-    lines.push(
-      `OpenAlex (open data, NOT the JCR impact factor): 2-year mean citedness ${st['2yr_mean_citedness'] != null ? st['2yr_mean_citedness'].toFixed(2) : 'n/a'}, ` +
-        `h-index ${st.h_index ?? 'n/a'}, works ${src.works_count ?? 'n/a'}, open access ${src.is_oa ? 'yes' : 'no'}, in DOAJ ${src.is_in_doaj ? 'yes' : 'no'}` +
-        (src.apc_usd ? `, APC $${src.apc_usd}` : '')
-    );
+    if (src.from === 'OpenAlex') {
+      const st = src.summary_stats || {};
+      lines.push(
+        `OpenAlex (open data, NOT the JCR impact factor): 2-year mean citedness ${st['2yr_mean_citedness'] != null ? st['2yr_mean_citedness'].toFixed(2) : 'n/a'}, ` +
+          `h-index ${st.h_index ?? 'n/a'}, works ${src.works_count ?? 'n/a'}, open access ${src.is_oa ? 'yes' : 'no'}, in DOAJ ${src.is_in_doaj ? 'yes' : 'no'}` +
+          (src.apc_usd ? `, APC $${src.apc_usd}` : '')
+      );
+    } else {
+      lines.push(`OpenAlex citation stats: not available${openAlexLimited() ? ` (${OPENALEX_PAUSED_NOTE})` : ' for this journal'}. Journal identified through Crossref.`);
+    }
   } else {
-    lines.push(`OpenAlex: no journal found for "${journal}". Try the ISSN.`);
+    lines.push(`No journal found for "${journal}" in Crossref or OpenAlex. Try the ISSN.${openAlexLimited() ? ` ${OPENALEX_PAUSED_NOTE}` : ''}`);
   }
 
   const p = await getPage();
+
 
   if (issns.length) {
     const mjl = await masterJournalList(p, issns);
@@ -106,35 +118,34 @@ export async function journalMetrics({ journal, homepage }) {
     }
   }
 
-  let home = homepage || (src && src.homepage_url);
-  if (home) {
-    try {
-      home = normalizeTarget(home);
-      if (blockReason(home)) throw new Error('blocked');
-      const r = await pageText(p, home);
-      if (r.challenge) {
-        lines.push(`Publisher page ${r.finalUrl}: bot check. Ask the user to pass it via web_open, then call journal_metrics again.`);
+  try {
+    const r = await publisherJournalPage(p, src, homepage);
+    if (!r) {
+      lines.push('Publisher page: unknown. Pass homepage= with the journal page URL.');
+    } else if (r.challenge) {
+      lines.push(`Publisher page ${r.finalUrl}: bot check. Ask the user to pass it via web_open, then call journal_metrics again.`);
+    } else {
+      const snips = metricSnippets(r.text);
+      if (snips.length) {
+        lines.push(`Publisher page ${r.finalUrl}${r.via ? ` (${r.via})` : ''} says (the publisher's own statement; note the year):`);
+        for (const s of snips) lines.push(`  - ${s}`);
       } else {
-        const snips = metricSnippets(r.text);
-        if (snips.length) {
-          lines.push(`Publisher page ${r.finalUrl} says (the publisher's own statement; note the year):`);
-          for (const s of snips) lines.push(`  - ${s}`);
-        } else {
-          lines.push(`Publisher page ${r.finalUrl}: no metric text found. Pass homepage= with the journal's page on the publisher site, or use web_read.`);
-        }
+        lines.push(
+          `Publisher page ${r.finalUrl}${r.via ? ` (${r.via})` : ''}: no metric text found. ` +
+            'Pass homepage= with the journal\'s page on the publisher site, or use web_read with find="impact factor".'
+        );
       }
-    } catch (e) {
-      lines.push(`Publisher page ${home}: could not be read (${e.message.split('\n')[0]}).`);
     }
-  } else {
-    lines.push('Publisher page: unknown. Pass homepage= with the journal page URL.');
+  } catch (e) {
+    lines.push(`Publisher page: could not be read (${e.message.split('\n')[0]}).`);
   }
 
   const scimago = issns.length ? `https://www.scimagojr.com/journalsearch.php?q=${issns[0]}` : 'https://www.scimagojr.com/';
   lines.push(
     'Reading guide: a JCR (Web of Science) quartile counts as verified only if JCR or the publisher snippet above states it, with its year. ' +
       'Without JCR access and without a publisher statement, say the JCR quartile is unverified. ' +
-      `SJR (SCImago) quartiles are Scopus-based and are not JCR quartiles; SCImago usually shows a human check, so open ${scimago} with web_open(wait_seconds) only if the user wants SJR.`
+      `SJR (SCImago) quartiles are Scopus-based and are not JCR quartiles. If the user wants SJR, read ${scimago} with web_read; ` +
+      'SCImago may show a "Verify you are human" box, and the bridge window then comes to the front for the user to click it.'
   );
   return lines.join('\n');
 }
