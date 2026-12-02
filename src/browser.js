@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { CDP_PORT, CHROME_PATH, HEADLESS, HUMAN_WAIT_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
+import { CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
 import { log } from './log.js';
 
@@ -54,8 +54,8 @@ export async function cdpVersion() {
   }
 }
 
-function profileInUse() {
-  const lock = path.join(PROFILE_DIR, 'lockfile');
+function profileInUse(dir) {
+  const lock = path.join(dir, 'lockfile');
   if (!fs.existsSync(lock)) return false;
   try {
     fs.unlinkSync(lock); // stale lock from a crash
@@ -65,8 +65,8 @@ function profileInUse() {
   }
 }
 
-function patchPreferences() {
-  const file = path.join(PROFILE_DIR, 'Default', 'Preferences');
+function patchPreferences(dir) {
+  const file = path.join(dir, 'Default', 'Preferences');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let prefs = {};
   try {
@@ -81,22 +81,20 @@ function patchPreferences() {
   fs.writeFileSync(file, JSON.stringify(prefs));
 }
 
-async function launchChrome() {
-  if (!CHROME_PATH) throw new Error('Chrome or Edge not found; set WEB_BRIDGE_CHROME to chrome.exe');
-  if (profileInUse()) {
-    // Another bridge process may be starting Chrome right now.
-    for (let i = 0; i < 40; i++) {
-      if (await cdpVersion()) return false;
-      await sleep(250);
-    }
-    throw new Error(
-      'The bridge Chrome profile is open without the debugging port. Close the bridge Chrome window and try again.'
-    );
+async function waitForPort(tries) {
+  for (let i = 0; i < tries; i++) {
+    if (await cdpVersion()) return true;
+    await sleep(250);
   }
-  patchPreferences();
+  return false;
+}
+
+function spawnBrowser(exe, profileDir) {
+  fs.mkdirSync(profileDir, { recursive: true });
+  patchPreferences(profileDir);
   const args = [
     `--remote-debugging-port=${CDP_PORT}`,
-    `--user-data-dir=${PROFILE_DIR}`,
+    `--user-data-dir=${profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-timer-throttling',
@@ -107,13 +105,38 @@ async function launchChrome() {
   if (HEADLESS) args.push('--headless=new');
   else args.push(`--window-position=${OFFSCREEN},${OFFSCREEN}`);
   args.push(IDLE_URL);
-  const child = spawn(CHROME_PATH, args, { detached: true, stdio: 'ignore' });
+  const child = spawn(exe, args, { detached: true, stdio: 'ignore' });
   child.unref();
-  for (let i = 0; i < 80; i++) {
-    if (await cdpVersion()) return true;
-    await sleep(250);
+}
+
+// Starts the bridge browser and returns true, or returns false if another
+// bridge process started one in the meantime. If the main profile is held by a
+// browser that does not answer on the debugging port (a hung window, or one
+// still closing), or the main browser cannot open the port, the second browser
+// starts with its own profile on the same port, so every agent can go on.
+async function launchChrome() {
+  if (!CHROME_PATH) throw new Error('Chrome or Edge not found; set WEB_BRIDGE_CHROME to chrome.exe');
+  let problem;
+  if (profileInUse(PROFILE_DIR)) {
+    // Another bridge process may be starting the browser right now.
+    if (await waitForPort(40)) return false;
+    problem = 'the bridge profile is open in a browser whose debugging port does not answer';
+  } else {
+    spawnBrowser(CHROME_PATH, PROFILE_DIR);
+    if (await waitForPort(80)) return true;
+    problem = 'the browser started but its debugging port did not come up';
   }
-  throw new Error('Chrome started but its debugging port did not come up');
+  if (FALLBACK_PATH) {
+    if (profileInUse(FALLBACK_PROFILE_DIR)) {
+      if (await waitForPort(40)) return false;
+    } else {
+      log('browser_fallback', null, { problem, browser: path.basename(FALLBACK_PATH) });
+      spawnBrowser(FALLBACK_PATH, FALLBACK_PROFILE_DIR);
+      if (await waitForPort(80)) return true;
+    }
+    throw new Error(`The bridge browser could not start (${problem}), and the second browser did not start either. Close the bridge browser windows and try again.`);
+  }
+  throw new Error(`The bridge browser could not start (${problem}). Close the bridge browser window and try again.`);
 }
 
 async function connect() {

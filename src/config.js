@@ -36,29 +36,52 @@ export const FETCH_USER_AGENT =
 export const DEFAULT_MAX_CHARS = 20000;
 export const MAX_FETCH_BYTES = 60 * 1024 * 1024;
 
-function findChrome() {
+function browserCandidates() {
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
   const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
   const local = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-  const candidates = {
-    win32: [
-      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ],
-    darwin: [
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    ],
-    linux: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'],
+  const all = {
+    win32: {
+      chrome: [
+        path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ],
+      edge: [
+        path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      ],
+    },
+    darwin: {
+      chrome: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'],
+      edge: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
+    },
+    linux: {
+      chrome: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'],
+      edge: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
+    },
   };
-  return (candidates[process.platform] || candidates.linux).find((p) => fs.existsSync(p)) || null;
+  const c = all[process.platform] || all.linux;
+  return { chrome: c.chrome.filter((p) => fs.existsSync(p)), edge: c.edge.filter((p) => fs.existsSync(p)) };
 }
 
-export const CHROME_PATH = process.env.WEB_BRIDGE_CHROME || findChrome();
+const found = browserCandidates();
+const samePath = (a, b) =>
+  process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+
+export const CHROME_PATH = process.env.WEB_BRIDGE_CHROME || found.chrome[0] || found.edge[0] || null;
+
+// A second browser with a profile of its own. The bridge starts it only when
+// the main profile is held by a browser whose debugging port does not answer
+// (a hung or half-closed bridge window) or when the main browser cannot open
+// its port. Logins made in the main profile are not available there.
+// WEB_BRIDGE_FALLBACK_BROWSER=0 turns this off; a path chooses the browser.
+const fallbackSetting = process.env.WEB_BRIDGE_FALLBACK_BROWSER;
+export const FALLBACK_PATH =
+  fallbackSetting === '0'
+    ? null
+    : fallbackSetting || [...found.edge, ...found.chrome].find((p) => !CHROME_PATH || !samePath(p, CHROME_PATH)) || null;
+export const FALLBACK_PROFILE_DIR = path.join(DATA_DIR, 'fallback-profile');
 
 for (const dir of [DATA_DIR, PROFILE_DIR, PAGES_DIR, STAGING_DIR, path.dirname(LOG_FILE)]) {
   fs.mkdirSync(dir, { recursive: true });

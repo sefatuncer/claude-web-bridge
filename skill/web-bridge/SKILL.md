@@ -41,6 +41,7 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 - If the result still says a check is showing, ask the user to click it, then call `web_open(url, wait_seconds: 120)`. It returns once the check clears; then call `web_read()` without a url. The clearance stays in the bridge profile, so the site usually does not ask again for a while.
 - Cookie banners are answered with the banner's own "Reject all" / "Necessary only" button, and banners are left out of the text.
 - For a login (university SSO, OpenAthens, publisher or Clarivate account), call `web_open(url)` and let the user log in in that window. Never type credentials.
+- If the main bridge profile is stuck (its window hangs or is still closing), the bridge starts a second browser, usually Edge, with a profile of its own. Reading works the same, but logins and cleared checks of the main profile are not there. `web_status` shows which browser runs.
 
 ## Papers
 

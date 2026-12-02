@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, CDP_PORT, HUMAN_WAIT_MS, VERSION } from './config.js';
+import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, VERSION } from './config.js';
 import { normalizeTarget, prefersBrowser, blockReason, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
@@ -426,9 +426,10 @@ async function webStatus() {
   return text(
     [
       `claude-web-bridge ${VERSION}`,
-      `Bridge Chrome: ${v ? `running (${v.Browser}) on 127.0.0.1:${CDP_PORT}` : 'not running (starts on first browser use)'}`,
-      `Chrome binary: ${CHROME_PATH || 'NOT FOUND'}`,
+      `Bridge browser: ${v ? `running (${v.Browser}) on 127.0.0.1:${CDP_PORT}` : 'not running (starts on first browser use)'}`,
+      `Browser binary: ${CHROME_PATH || 'NOT FOUND'}`,
       `Profile (logins live here): ${PROFILE_DIR}`,
+      `Second browser, used if the main profile is stuck: ${FALLBACK_PATH ? `${FALLBACK_PATH} (profile ${FALLBACK_PROFILE_DIR}; logins of the main profile are not there)` : 'none'}`,
       `Default download dir: ${DEFAULT_DOWNLOAD_DIR}`,
       `This process's tab: ${p && !isIdleUrl(p.url()) ? p.url() : 'none'}`,
       `Waits for a click on "Verify you are human" checks: ${HUMAN_WAIT_MS ? `${HUMAN_WAIT_MS / 1000}s` : 'no'}`,
