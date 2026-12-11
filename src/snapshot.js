@@ -4,7 +4,9 @@
 
 export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElements = 250 } = {}) {
   const data = await p.evaluate((maxEl) => {
-    const SEL = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=combobox], [role=searchbox], [role=checkbox], [role=radio], [contenteditable=true]';
+    // Tree pickers (rc-tree / Ant Design TreeSelect) render their nodes without
+    // a role, so the node title wrappers are listed by class as well.
+    const SEL = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=treeitem], [role=combobox], [role=searchbox], [role=checkbox], [role=radio], [contenteditable=true], [class*="tree-node-content-wrapper"]';
     for (const e of document.querySelectorAll('[data-wb-ref]')) e.removeAttribute('data-wb-ref');
     const els = [];
     let n = 0;
@@ -16,7 +18,9 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       el.setAttribute('data-wb-ref', String(n));
       if (els.length >= maxEl) continue;
       const tag = el.tagName.toLowerCase();
-      const role = el.getAttribute('role') || (tag === 'input' ? `input[${el.type || 'text'}]` : tag);
+      const role =
+        el.getAttribute('role') ||
+        (/tree-node-content-wrapper/.test(el.getAttribute('class') || '') ? 'treeitem' : tag === 'input' ? `input[${el.type || 'text'}]` : tag);
       const label =
         el.getAttribute('aria-label') ||
         (el.labels && el.labels[0] && el.labels[0].innerText) ||
