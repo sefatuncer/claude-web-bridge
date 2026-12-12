@@ -73,6 +73,19 @@ export function readCitationMeta(doc) {
   return meta;
 }
 
+// Cards for other papers (cited by, related, recommended) carry their own
+// abstracts, and highlight or graphical-abstract boxes can hold an inner block
+// whose own class says only "abstract" (ScienceDirect). None of them is the
+// page's abstract, so a candidate inside one is skipped.
+const NOT_THE_ABSTRACT = /related|cited-?by|citing|recommend|similar-article|also-read|more-like-this|highlights|graphical/i;
+
+function inNonAbstractBlock(el) {
+  for (let a = el; a && a.getAttribute; a = a.parentElement) {
+    if (NOT_THE_ABSTRACT.test(`${a.id || ''} ${a.getAttribute('class') || ''}`)) return true;
+  }
+  return false;
+}
+
 // The abstract block of an article page, whichever publisher template it uses.
 export function findAbstract(doc) {
   let best = null;
@@ -80,6 +93,7 @@ export function findAbstract(doc) {
     const key = `${el.id || ''} ${el.getAttribute('class') || ''}`;
     if (!/abstract|\babs1\b|hlFld-Abstract/i.test(key)) continue;
     if (/graphical|highlights|abstract-?(link|toggle|button|nav|menu|title|heading)/i.test(key)) continue;
+    if (inNonAbstractBlock(el)) continue;
     const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
     if (text.length < 200 || text.length > 9000) continue;
     if (!best || text.length < best.length) best = text;
