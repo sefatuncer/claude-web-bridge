@@ -44,6 +44,9 @@ export function usableHome(url) {
   try {
     const u = new URL(url);
     if (/\/browse\/|journals-and-books|\/search\b|\/catalog/i.test(u.pathname)) return false;
+    // Elsevier sends retired journal homepages to its journal list, which
+    // prints the metrics of many other journals.
+    if (/^\/products\/journals\/?$/i.test(u.pathname) || u.searchParams.has('query')) return false;
     if (u.pathname.replace(/\/+$/, '') === '' && /sciencedirect|springer|wiley|tandfonline|sagepub|oup\.com|mdpi|frontiersin|elsevier|cambridge/.test(u.hostname)) return false;
     return true;
   } catch {
