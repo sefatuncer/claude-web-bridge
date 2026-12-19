@@ -190,6 +190,28 @@ export async function getPage() {
   return page;
 }
 
+// After "Target page, context or browser has been closed" (the user closed
+// the tab or the window, or the tab crashed): forget the tab, and if the
+// browser itself went away, the connection too, so the next call opens a
+// fresh tab or starts the browser again. Waits until the old browser has
+// either answered or gone, because a retry against a browser that is still
+// shutting down fails the same way.
+export const CLOSED_RE = /Target page, context or browser has been closed|Target closed|browser has been closed|has been disconnected/i;
+export async function recoverAfterClose() {
+  page = null;
+  for (let i = 0; i < 12; i++) {
+    const c = connecting ? await connecting.catch(() => null) : null;
+    if (!c) break;
+    if (!c.browser.isConnected()) {
+      connecting = null;
+      break;
+    }
+    if (await cdpVersion()) break;
+    await sleep(500);
+  }
+  await sleep(700);
+}
+
 export function currentPage() {
   return page && !page.isClosed() ? page : null;
 }
@@ -367,19 +389,33 @@ async function httpRedirectTarget(url) {
   return u;
 }
 
+// Chrome also refuses an https address that redirects to plain http (a DOI
+// resolving to an old http:// journal site). Follow the redirects without
+// the browser, then open the https end of the chain, or the https form of
+// the http address it ends on.
 async function goto(p, url) {
   try {
     return await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
   } catch (e) {
-    if (/ERR_BLOCKED_BY_CLIENT/.test(String(e.message)) && url.startsWith('http:')) {
-      const next = await httpRedirectTarget(url);
-      if (next && next !== url && next.startsWith('https:')) {
-        assertAllowed(next);
-        return p.goto(next, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (!/ERR_BLOCKED_BY_CLIENT/.test(String(e.message))) throw e;
+    const next = await httpRedirectTarget(url);
+    const tries = [];
+    if (next && next !== url && next.startsWith('https:')) tries.push(next);
+    if (next && next.startsWith('http:')) tries.push('https:' + next.slice(5));
+    if (url.startsWith('http:')) tries.push('https:' + url.slice(5));
+    let last = e;
+    for (const t of [...new Set(tries)]) {
+      assertAllowed(t);
+      try {
+        return await p.goto(t, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      } catch (e2) {
+        last = e2;
       }
-      throw new Error(`Chrome refused the insecure address ${url}. Try the https:// address of the site.`);
     }
-    throw e;
+    if (!tries.length || /ERR_BLOCKED_BY_CLIENT/.test(String(last.message))) {
+      throw new Error(`Chrome refused the insecure address ${next || url}. Try the https:// address of the site.`);
+    }
+    throw last;
   }
 }
 

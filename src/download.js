@@ -25,7 +25,29 @@ function uniquePath(dir, name) {
   return p;
 }
 
-function chooseName({ filename, info, url, suggested, expectPdf }) {
+// File name from a Content-Disposition header (filename*= or filename=).
+export function dispositionName(d) {
+  if (!d) return null;
+  const star = d.match(/filename\*\s*=\s*[^']*'[^']*'([^;]+)/i);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // fall back to filename=
+    }
+  }
+  const plain = d.match(/filename\s*=\s*("([^"]+)"|[^;]+)/i);
+  return plain ? (plain[2] || plain[1]).trim() : null;
+}
+
+const EXT_BY_TYPE = [
+  [/zip/, '.zip'], [/gzip|x-gzip/, '.gz'], [/x-tar/, '.tar'], [/csv/, '.csv'], [/tab-separated/, '.tsv'], [/json/, '.json'],
+  [/xml/, '.xml'], [/text\/plain/, '.txt'], [/spreadsheetml|ms-excel/, '.xlsx'], [/wordprocessingml|msword/, '.docx'],
+  [/presentationml|ms-powerpoint/, '.pptx'], [/image\/png/, '.png'], [/image\/jpe?g/, '.jpg'], [/image\/gif/, '.gif'],
+  [/image\/svg/, '.svg'], [/image\/webp/, '.webp'], [/image\/tiff/, '.tif'], [/x-bibtex/, '.bib'], [/research-info-systems/, '.ris'],
+];
+
+function chooseName({ filename, info, url, suggested, expectPdf, contentType }) {
   let name =
     filename ||
     (info.doi && info.doi.replace(/\//g, '_')) ||
@@ -35,6 +57,10 @@ function chooseName({ filename, info, url, suggested, expectPdf }) {
     'download';
   name = safeName(name);
   if (expectPdf && !name.toLowerCase().endsWith('.pdf')) name += '.pdf';
+  if (!expectPdf && !path.extname(name) && contentType) {
+    const hit = EXT_BY_TYPE.find(([re]) => re.test(contentType.toLowerCase()));
+    if (hit) name += hit[1];
+  }
   return name;
 }
 
@@ -108,11 +134,25 @@ function moveFile(src, outDir, name) {
   return dest;
 }
 
+// A URL that names a data or document file other than a PDF (dataset,
+// archive, image, spreadsheet, BibTeX) is downloaded as it is when the caller
+// did not say what to expect.
+const FILE_EXT = /\.(zip|gz|tgz|bz2|xz|7z|rar|tar|csv|tsv|json|jsonl|xml|txt|md|xlsx?|docx?|pptx?|od[tsp]|rtf|png|jpe?g|gif|svg|webp|tiff?|bmp|bib|ris|nbib|enw|mat|h5|hdf5|nc|parquet|feather|sav|dta|rds|rda|py|r|ipynb|epub|mp3|mp4|wav|dcm|nii)$/i;
+export function expectFor(url, expect) {
+  if (expect) return expect;
+  try {
+    return FILE_EXT.test(new URL(url).pathname) ? 'any' : 'pdf';
+  } catch {
+    return 'pdf';
+  }
+}
+
 // Publisher first (version of record). If that fails and the paper has a
 // DOI, try legal open copies: repository versions, preprints, PMC.
 export async function downloadFile(opts) {
   const url = normalizeTarget(opts.target);
   assertAllowed(url);
+  opts = { ...opts, expect: expectFor(url, opts.expect) };
   const info = {};
   try {
     return await downloadOnce(url, opts, info);
@@ -174,7 +214,8 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs },
       const r = await directFetch(url, { timeoutMs: 60000 });
       if (!blockReason(r.finalUrl) && r.status < 400) {
         if (acceptable(r.body, r.contentType, expectPdf)) {
-          return done(saveBuffer(r.body, outDir, chooseName({ filename, info, url: r.finalUrl, expectPdf })), 'direct', r.finalUrl);
+          const suggested = expectPdf ? null : dispositionName(r.disposition);
+          return done(saveBuffer(r.body, outDir, chooseName({ filename, info, url: r.finalUrl, suggested, expectPdf, contentType: r.contentType })), 'direct', r.finalUrl);
         }
         if (/html/i.test(r.contentType)) {
           Object.assign(info, metaFromHtml(r.body.toString('utf8'), r.finalUrl));
@@ -198,7 +239,8 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs },
   // A PDF behind a bot check becomes a download once the check passes; the
   // navigation stops waiting as soon as that happens.
   const first = await captureDownload(p, (started) => navigate(p, url, { stopWhen: started, humanWaitMs }), {
-    startTimeoutMs: (nav) => (nav && nav.download ? 15000 : 2500),
+    // Sites that build the file first (an archive export) start it late.
+    startTimeoutMs: (nav) => (nav && nav.download ? 15000 : expectPdf ? 2500 : 8000),
   });
   if (first.started) {
     const dest = moveFile(first.file, outDir, chooseName({ filename, info, url, suggested: first.suggestedFilename, expectPdf }));
@@ -214,6 +256,24 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs },
     throw new Error('A bot check is showing in the bridge browser. Call web_open so the user can pass it, then retry.');
   }
 
+  // Any file type: the tab may be showing the file itself (an image, JSON or
+  // plain text that Chrome displays instead of downloading). Fetch it again
+  // with the browser's cookies and save it.
+  if (!expectPdf) {
+    const shown = await p.evaluate(() => document.contentType).catch(() => '');
+    if (shown && !/html|xml/i.test(shown)) {
+      const target = p.url();
+      await pace(target);
+      const resp = await p.context().request.get(target, { timeout: 60000 });
+      const buf = Buffer.from(await resp.body());
+      const h = resp.headers();
+      if (resp.ok() && acceptable(buf, h['content-type'], false)) {
+        const suggested = dispositionName(h['content-disposition']);
+        return done(saveBuffer(buf, outDir, chooseName({ filename, info, url: target, suggested, expectPdf, contentType: h['content-type'] })), 'browser-session-request', target);
+      }
+    }
+  }
+
   const landing = p.url();
   Object.assign(info, metaFromHtml(await p.content(), landing));
   let pdfUrl = info.pdfUrl || (await findPdfLink(p));
@@ -223,7 +283,8 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs },
   if (!pdfUrl) {
     const hints = paywallHints(await p.evaluate(() => document.body.innerText));
     throw new Error(
-      `No PDF link found on ${landing}.` +
+      `No ${expectPdf ? 'PDF' : 'file'} link found on ${landing}.` +
+        (expectPdf ? ' If the URL is a data file, an archive or an image, call again with expect="any".' : '') +
         (hints.length ? ` Paywall markers: ${hints.join(', ')}. If the user has institutional access, call web_open so they can log in, then retry.` : ' Use web_snapshot to look for it.')
     );
   }

@@ -1,4 +1,4 @@
-import { getPage, navigate } from './browser.js';
+import { getPage, navigate, recoverAfterClose, CLOSED_RE } from './browser.js';
 import { pace, normalizeTarget, blockReason } from './policy.js';
 import { findJournal, recentDoi, openAlexLimited, OPENALEX_PAUSED_NOTE } from './openapi.js';
 import { usableHome, journalHomeLink } from './guide.js';
@@ -6,8 +6,11 @@ import { usableHome, journalHomeLink } from './guide.js';
 // Journal metrics from sources that need no subscription:
 //  - OpenAlex (open data): identity, publisher, homepage, citation stats
 //  - Master Journal List (Clarivate, free): Web of Science index
+//  - wos-journal.info (independent site that republishes JCR figures): JIF,
+//    5-year JIF, WoS category and the JIF percentile, from which the quartile
+//    follows
 //  - the publisher's own journal page: Impact Factor, JCR quartile, CiteScore
-// JCR itself needs a subscription; what publishers print is labelled as theirs.
+// JCR itself needs a subscription; every figure is labelled with its source.
 
 const ISSN_RE = /^\d{4}-?\d{3}[\dxX]$/;
 const METRIC_RE = /impact factor|journal rank|\bJCR\b|journal citation reports?|quartile|\bQ[1-4]\b|citescore|\bSJR\b|\bSNIP\b/i;
@@ -42,6 +45,109 @@ async function pageText(p, url, challengeWaitMs = 12000) {
   if (nav.challenge) return { challenge: true, finalUrl: nav.finalUrl, text: '' };
   const text = await p.evaluate(() => (document.body ? document.body.innerText : ''));
   return { challenge: false, finalUrl: nav.finalUrl, text };
+}
+
+// wos-journal.info: one search page and one journal page per lookup, read in
+// the bridge browser (the site refuses plain HTTP). Its robots.txt disallows
+// paged listings, so only the search and journal pages are used.
+const WJI = 'https://wos-journal.info';
+const label = (text, name) => {
+  const m = text.match(new RegExp(`${name}\\s*:\\s*\\n+\\s*([^\\n]*)`, 'i'));
+  const v = m ? m[1].trim() : '';
+  return v && !/^(N\/A|-)$/i.test(v) && !/:$/.test(v) ? v.replace(/\s+/g, ' ') : null;
+};
+const issnKey = (s) => String(s || '').replace(/[^0-9xX]/g, '').toUpperCase();
+
+// Quartile from the JIF percentile (JCR: Q1 >= 75, Q2 >= 50, Q3 >= 25). JCR
+// assigns quartiles by rank, so a percentile within a point of a cut is
+// flagged.
+export function quartileFromPercentile(pct) {
+  const q = pct >= 75 ? 'Q1' : pct >= 50 ? 'Q2' : pct >= 25 ? 'Q3' : 'Q4';
+  const cut = [75, 50, 25].find((c) => pct >= c && pct - c < 1);
+  return { q, nearCut: cut != null ? cut : null };
+}
+
+export function parseWjiJournal(text) {
+  const best = label(text, 'Best ranking');
+  const pm = best && best.match(/Percentage rank:\s*([\d.]+)\s*%/i);
+  const cat = text.match(/Category\s*:\s*\n+([\s\S]*?)\n+\s*WoS Core Citation Indexes/i);
+  return {
+    title: (text.match(/^\s*»\s*([^\n]+)/m) || [])[1] || null,
+    categories: cat ? cat[1].split('\n').map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean) : [],
+    indexes: label(text, 'WoS Core Citation Indexes'),
+    jif: label(text, 'Journal Impact Factor \\(JIF\\)'),
+    jif5: label(text, '5-year Impact Factor'),
+    bestCategory: best ? best.split(/║|\|/)[0].trim() : null,
+    percentile: pm ? Number(pm[1]) : null,
+    wosStatus: label(text, 'Status in WoS core'),
+  };
+}
+
+// Search results: blocks starting with "ID:"; pick the block whose ISSN or
+// eISSN matches and that carries a JIF (the site keeps stale duplicates).
+export function pickWjiResult(text, links, issns, title) {
+  const keys = new Set(issns.map(issnKey));
+  const norm = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const blocks = text.split(/\n\s*ID:\s*\n/).slice(1);
+  const rows = blocks.map((b, i) => ({
+    id: ((b.match(/#(\d+)/) || [])[1]) || null,
+    title: label('x\n' + b, 'Journal Title') || '',
+    issn: label('x\n' + b, 'ISSN'),
+    eissn: label('x\n' + b, 'eISSN'),
+    jif: label('x\n' + b, 'Journal Impact Factor \\(JIF\\)'),
+    order: i,
+  }));
+  const match = (r) => (keys.size ? keys.has(issnKey(r.issn)) || keys.has(issnKey(r.eissn)) : norm(r.title) === norm(title));
+  const cands = rows.filter((r) => r.id && match(r)).sort((a, b) => (b.jif ? 1 : 0) - (a.jif ? 1 : 0) || a.order - b.order);
+  if (!cands.length) return null;
+  const href = links.find((h) => h.endsWith(`/journalid/${cands[0].id}`)) || `${WJI}/journalid/${cands[0].id}`;
+  return { ...cands[0], href };
+}
+
+async function wosJournalInfo(p, issns, title) {
+  const q = issns.length ? issns[0] : title;
+  if (!q) return { status: 'no query' };
+  const s = await pageText(p, `${WJI}/?jsearch=${encodeURIComponent(q)}`, 12000);
+  if (s.challenge) return { status: 'bot check', url: s.finalUrl };
+  const links = await p.evaluate(() => [...document.querySelectorAll('a[href*="/journalid/"]')].map((a) => a.href)).catch(() => []);
+  let hit = pickWjiResult(s.text, links, issns, title);
+  if (!hit && issns.length > 1) {
+    const s2 = await pageText(p, `${WJI}/?jsearch=${encodeURIComponent(issns[1])}`, 12000);
+    if (!s2.challenge) {
+      const links2 = await p.evaluate(() => [...document.querySelectorAll('a[href*="/journalid/"]')].map((a) => a.href)).catch(() => []);
+      hit = pickWjiResult(s2.text, links2, issns, title);
+    }
+  }
+  if (!hit) return { status: 'not found' };
+  const dataYear = (s.text.match(/Latest data of (\d{4})/i) || [])[1] || null;
+  const d = await pageText(p, hit.href, 12000);
+  if (d.challenge) return { status: 'bot check', url: d.finalUrl };
+  return { status: 'found', url: d.finalUrl, dataYear, ...parseWjiJournal(d.text) };
+}
+
+function wjiLines(w) {
+  if (w.status === 'not found') return ['wos-journal.info: no Web of Science entry with this ISSN (the journal probably has no JIF).'];
+  if (w.status === 'bot check') return [`wos-journal.info: bot check at ${w.url}. Ask the user to pass it via web_open, then call journal_metrics again.`];
+  if (w.status !== 'found') return [];
+  const out = [`wos-journal.info (independent site, not Clarivate; republishes JCR figures${w.dataYear ? `; site data updated ${w.dataYear}` : ''}): ${w.url}`];
+  const parts = [];
+  if (w.categories.length) parts.push(`category ${w.categories.join('; ')}`);
+  if (w.indexes) parts.push(`index ${w.indexes}`);
+  parts.push(`JIF ${w.jif || 'n/a'}`);
+  if (w.jif5) parts.push(`5-year JIF ${w.jif5}`);
+  if (w.wosStatus) parts.push(`status in WoS ${w.wosStatus}`);
+  out.push(`  - ${parts.join(', ')}`);
+  if (w.percentile != null) {
+    const { q, nearCut } = quartileFromPercentile(w.percentile);
+    out.push(
+      `  - Best JIF percentile ${w.percentile}% in ${w.bestCategory || 'its best category'} -> JCR quartile ${q}` +
+        (nearCut != null ? ` (within a point of the ${nearCut} cut; JCR assigns quartiles by rank, so confirm in JCR)` : '') +
+        '. Quartile derived from the percentile: Q1 >= 75, Q2 >= 50, Q3 >= 25, else Q4.'
+    );
+  } else if (w.jif) {
+    out.push('  - No JIF percentile shown, so no quartile can be derived.');
+  }
+  return out;
 }
 
 async function masterJournalList(p, issns) {
@@ -119,7 +225,20 @@ export async function journalMetrics({ journal, homepage }) {
   }
 
   try {
-    const r = await publisherJournalPage(p, src, homepage);
+    lines.push(...wjiLines(await wosJournalInfo(p, issns, src ? src.display_name : journal.trim())));
+  } catch (e) {
+    lines.push(`wos-journal.info: could not be read (${e.message.split('\n')[0]}).`);
+  }
+
+  try {
+    let r;
+    try {
+      r = await publisherJournalPage(p, src, homepage);
+    } catch (e) {
+      if (!CLOSED_RE.test(String(e && e.message))) throw e;
+      await recoverAfterClose();
+      r = await publisherJournalPage(await getPage(), src, homepage);
+    }
     if (!r) {
       lines.push('Publisher page: unknown. Pass homepage= with the journal page URL.');
     } else if (r.challenge) {
@@ -142,8 +261,8 @@ export async function journalMetrics({ journal, homepage }) {
 
   const scimago = issns.length ? `https://www.scimagojr.com/journalsearch.php?q=${issns[0]}` : 'https://www.scimagojr.com/';
   lines.push(
-    'Reading guide: a JCR (Web of Science) quartile counts as verified only if JCR or the publisher snippet above states it, with its year. ' +
-      'Without JCR access and without a publisher statement, say the JCR quartile is unverified. ' +
+    'Reading guide: report the JCR (Web of Science) quartile from JCR, from the wos-journal.info line above (name the site and its data year), ' +
+      'or from the publisher snippet above with its year. If none of these gives it, say the JCR quartile is unverified. ' +
       `SJR (SCImago) quartiles are Scopus-based and are not JCR quartiles. If the user wants SJR, read ${scimago} with web_read; ` +
       'SCImago may show a "Verify you are human" box, and the bridge window then comes to the front for the user to click it.'
   );

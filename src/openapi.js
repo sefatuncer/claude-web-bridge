@@ -50,13 +50,24 @@ export async function findJournal(query) {
     const cr = await getJson(`https://api.crossref.org/journals/${issn}`);
     return crossrefJournal(cr && cr.message);
   }
-  const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-  const j = await getJson(`https://api.crossref.org/journals?query=${encodeURIComponent(q)}&rows=10`);
+  // Crossref's journal search returns nothing when the query holds "&"
+  // ("Computers & Security"), and titles mix "&" and "and"; compare letters
+  // and digits only (any script, so Turkish titles keep their words).
+  const norm = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/&amp;|&/g, ' and ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  const STOP = new Set(['and', 'the', 'of', 'for', 'in', 'on', 'ile', 've']);
+  const nq = norm(q);
+  const words = nq.split(' ').filter((w) => w.length > 2 && !STOP.has(w));
+  const cq = nq.split(' ').filter((w) => w !== 'and').join(' ');
+  const j = await getJson(`https://api.crossref.org/journals?query=${encodeURIComponent(cq)}&rows=20`);
   const items = (j && j.message && j.message.items) || [];
-  const lower = q.toLowerCase();
   const hit =
-    items.find((i) => (i.title || '').toLowerCase() === lower) ||
-    items.find((i) => words.every((w) => (i.title || '').toLowerCase().includes(w)));
+    items.find((i) => norm(i.title) === nq) ||
+    items.find((i) => words.length && words.every((w) => norm(i.title).split(' ').includes(w)));
   if (hit) {
     for (const issn of hit.ISSN || []) {
       const oa = await getJson(`https://api.openalex.org/sources/issn:${issn}`);
@@ -65,9 +76,9 @@ export async function findJournal(query) {
     return crossrefJournal(hit);
   }
   // Last resort: OpenAlex search (costly for the daily budget).
-  const s = await getJson(`https://api.openalex.org/sources?search=${encodeURIComponent(q)}&per-page=8`);
+  const s = await getJson(`https://api.openalex.org/sources?search=${encodeURIComponent(cq)}&per-page=8`);
   const res = (s && s.results) || [];
-  const src = res.find((x) => (x.display_name || '').toLowerCase() === lower) || res.find((x) => x.type === 'journal') || res[0];
+  const src = res.find((x) => norm(x.display_name) === nq) || res.find((x) => x.type === 'journal') || res[0];
   return src ? { ...src, from: 'OpenAlex' } : null;
 }
 

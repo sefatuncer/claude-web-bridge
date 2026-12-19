@@ -62,7 +62,7 @@ const BROWSER_FIRST = [
   'cambridge.org', 'academic.oup.com', 'emerald.com', 'degruyter.com', 'iopscience.iop.org',
   'pubs.acs.org', 'pubs.rsc.org', 'pubs.aip.org', 'journals.aps.org', 'science.org', 'pnas.org',
   'mdpi.com', 'frontiersin.org', 'researchgate.net', 'dergipark.org.tr', 'proquest.com', 'ebsco.com',
-  'webofscience.com', 'clarivate.com', 'scopus.com', 'scimagojr.com', 'worldscientific.com',
+  'webofscience.com', 'clarivate.com', 'wos-journal.info', 'scopus.com', 'scimagojr.com', 'worldscientific.com',
   'inderscience.com', 'igi-global.com', 'informs.org', 'aeaweb.org', 'usenix.org',
 ];
 

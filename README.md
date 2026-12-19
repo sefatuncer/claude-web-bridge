@@ -16,6 +16,7 @@ I built it for academic writing in medicine and engineering: reading papers, get
 - Old sites laid out in nested tables come back as plain text, not raw HTML.
 - You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE and DOAJ, through anonymous requests. A university login just opens more full texts.
 - Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
+- If you close the bridge window in the middle of a call, the call starts the browser again and carries on.
 
 ## Install
 
@@ -68,8 +69,8 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 |---|---|
 | `web_read` | Turns a page or DOI into Markdown, with citation metadata. `find: "impact factor\|quartile"` returns just the passages you need. API answers (JSON, XML) come back as they are. |
 | `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
-| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and tells you which version you got. |
-| `journal_metrics` | Collects free journal metrics: Web of Science index, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
+| `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and tells you which version you got. With `expect: "any"` it saves other files too (datasets, archives, images, spreadsheets); a link that ends in such a file type gets this by default. |
+| `journal_metrics` | Collects free journal metrics: Web of Science index, the JIF, category and JIF percentile from wos-journal.info (an independent site that republishes JCR figures) with the quartile that follows from it, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
 | `journal_guide` | Finds and reads a journal's Guide for Authors. Knows Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and finds the rest through the journal page or a recent article. |
 | `web_open` | Brings the window to the front so you can log in or click a check. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR or Scopus. |

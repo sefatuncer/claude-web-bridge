@@ -11,7 +11,7 @@ import { normalizeTarget, prefersBrowser, blockReason, pace, quotaSummary, check
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
 import {
-  getPage, currentPage, navigate, withLock, setWindowState, closeOwnPage, cdpVersion,
+  getPage, currentPage, navigate, withLock, setWindowState, closeOwnPage, cdpVersion, recoverAfterClose, CLOSED_RE,
   captureDownload, assertAllowed, sleep, detectChallenge, settle, isIdleUrl,
 } from './browser.js';
 import { downloadFile } from './download.js';
@@ -27,9 +27,6 @@ function text(s) {
   return { content: [{ type: 'text', text: s }] };
 }
 
-// The user closed the tab or the bridge window in the middle of a call.
-const CLOSED_RE = /Target page, context or browser has been closed|Target closed|browser has been closed|has been disconnected/i;
-
 function wrap(tool, fn, { retryIfClosed = false } = {}) {
   return async (args) => {
     const t0 = Date.now();
@@ -38,8 +35,9 @@ function wrap(tool, fn, { retryIfClosed = false } = {}) {
       try {
         return await run();
       } catch (e) {
+        // The user closed the tab or the bridge window in the middle of a call.
         if (!retryIfClosed || !CLOSED_RE.test(String(e && e.message))) throw e;
-        await sleep(500);
+        await recoverAfterClose();
         return await run();
       }
     } catch (e) {
@@ -320,13 +318,13 @@ async function webRead({ url, mode = 'auto', extract, offset = 0, max_chars, fin
   return show(entry);
 }
 
-async function webDownload({ url, dir, filename, expect = 'pdf' }) {
+async function webDownload({ url, dir, filename, expect }) {
   const res = await downloadFile({ target: url, dir, filename, expect });
   const lines = [`Saved: ${res.path}`, `Size: ${res.bytes} bytes`, `Method: ${res.method}`, `Source: ${res.sourceUrl}`];
   if (res.title) lines.push(`Title: ${res.title}`);
   if (res.doi) lines.push(`DOI: ${res.doi}`);
   if (res.note) lines.push(`Note: ${res.note}`);
-  lines.push('Read it with the Read tool (pages parameter for long PDFs).');
+  lines.push(/\.pdf$/i.test(res.path) ? 'Read it with the Read tool (pages parameter for long PDFs).' : 'Open it with a tool that fits its type (Read for text and images; unzip or a script for archives and data).');
   return text(lines.join('\n'));
 }
 
@@ -499,13 +497,14 @@ server.registerTool(
       'open-access PDFs behind bot checks. Accepts a direct file URL, an article landing page or a DOI; finds ' +
       'citation_pdf_url or the PDF link itself and verifies the file really is a PDF. If the publisher copy is locked, ' +
       'falls back to a legal open copy of the same DOI (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and says which version it ' +
-      'got. One article per call, only articles the user actually needs: publisher licences forbid bulk downloading, ' +
+      'got. Other files (datasets, archives, images, spreadsheets, BibTeX) download with expect="any"; a URL ending in such a ' +
+      'file type gets it by default. One article per call, only articles the user actually needs: publisher licences forbid bulk downloading, ' +
       'and there is an hourly cap. Saves to the default download folder (see web_status) unless dir is given.',
     inputSchema: {
       url: z.string().describe('PDF URL, article landing page URL, or DOI'),
       dir: z.string().optional().describe('absolute target folder (default: WEB_BRIDGE_DOWNLOAD_DIR or ~/Downloads/web-bridge)'),
       filename: z.string().optional().describe('file name; default is derived from the DOI or title'),
-      expect: z.enum(['pdf', 'any']).optional().describe('pdf (default, verified) or any file type'),
+      expect: z.enum(['pdf', 'any']).optional().describe('pdf (verified) or any file type; default pdf, or any when the URL names another file type (.zip, .csv, .json, .xlsx, .png...)'),
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
   },
@@ -626,7 +625,8 @@ server.registerTool(
     title: 'Journal metrics from free sources',
     description:
       'Look up a journal by ISSN (best) or title and collect what can be read without a subscription: OpenAlex ' +
-      'citation stats, Web of Science index from the Master Journal List (SCIE/SSCI/AHCI/ESCI), and the Impact ' +
+      'citation stats, Web of Science index from the Master Journal List (SCIE/SSCI/AHCI/ESCI), JIF, 5-year JIF, WoS ' +
+      'category and JIF percentile from wos-journal.info with the JCR quartile derived from that percentile, and the Impact ' +
       'Factor, JCR quartile and CiteScore lines printed on the publisher\'s own journal page. Use it for questions ' +
       'about impact factor, WoS/JCR quartile or indexing. Report every number with its source and year; never present ' +
       'an SJR or OpenAlex figure as the JCR impact factor or quartile.',

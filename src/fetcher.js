@@ -32,5 +32,5 @@ export async function directFetch(url, { timeoutMs = 20000 } = {}) {
   const len = Number(res.headers.get('content-length') || 0);
   if (len > MAX_FETCH_BYTES) throw new Error(`response too large (${len} bytes)`);
   const body = Buffer.from(await res.arrayBuffer());
-  return { status: res.status, finalUrl: res.url, contentType: res.headers.get('content-type') || '', body };
+  return { status: res.status, finalUrl: res.url, contentType: res.headers.get('content-type') || '', disposition: res.headers.get('content-disposition') || '', body };
 }

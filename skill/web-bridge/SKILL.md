@@ -47,6 +47,7 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 
 - `paper_info(doi or url)` returns Crossref-verified metadata, the abstract and keywords from the publisher page, and any legal open copies. When the site blocks or shows no abstract, OpenAlex, Semantic Scholar or Europe PMC fill in. Use it whenever the full text is not needed, and before downloading.
 - `web_download(doi or url)` finds the PDF link, downloads one file and checks that it really is a PDF.
+  - For any other file (dataset, archive, image, spreadsheet, BibTeX), pass `expect: "any"`. A URL that ends in such a file type gets it by default. The file name comes from the server when it sends one.
   - A PDF behind a bot check is fetched once the check passes.
   - If the publisher copy is locked, it tries legal open copies of the same DOI, found through OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE (university repositories, HAL, Zenodo) and DOAJ (open-access journals). When the copy is a preprint or accepted manuscript, the result says so. Pass that on, and cite the published article.
   - When the site does not declare its PDF and the link was picked from the page, the result says so. Check the first page of the file before using it.
@@ -84,6 +85,7 @@ If the user has university remote access (EZproxy, OpenAthens, VPN), they log in
 
 `journal_metrics(ISSN or title)` collects, in one call:
 - the Web of Science index from the Master Journal List (SCIE, SSCI, AHCI, ESCI),
+- JIF, 5-year JIF, WoS category and the best JIF percentile from wos-journal.info, with the JCR quartile derived from that percentile,
 - the Impact Factor, JCR quartile and CiteScore lines on the publisher's own journal page,
 - OpenAlex citation stats.
 
@@ -91,8 +93,9 @@ Always name the source and the year, and never mix sources up:
 
 - **JCR (Clarivate)**: Journal Impact Factor and JIF quartile per category. This is what people mean by "WoS quartile".
   - JCR itself needs a subscription at jcr.clarivate.com.
-  - Without one, a publisher's statement (e.g. MDPI's "JCR - Q2 (category)", Elsevier's "5.9 Impact Factor") is the next best source. Report it as "according to the publisher's site", with the year when shown.
-  - If neither states a quartile, say the JCR quartile is unverified.
+  - Without one, use the wos-journal.info line: an independent site (not Clarivate) that republishes JCR figures. Its "Percentage rank" is the JIF percentile of the best category; the quartile follows from it (Q1 >= 75, Q2 >= 50, Q3 >= 25, else Q4). Report it as "according to wos-journal.info (data year)". When the result says the percentile is within a point of a cut, say the quartile needs confirming in JCR.
+  - A publisher's statement (e.g. MDPI's "JCR - Q2 (category)", Elsevier's "5.9 Impact Factor") is another source. Report it as "according to the publisher's site", with the year when shown.
+  - If none of these states a quartile, say the JCR quartile is unverified.
 - **OpenAlex 2-year mean citedness** is an open proxy. It is not the JIF.
 - **SCImago (SJR)**: a Scopus-based quartile. It is not the JCR quartile and must never be presented as one. Read `https://www.scimagojr.com/journalsearch.php?q=<ISSN>` only if the user wants SJR.
 - **Scopus**: CiteScore and its percentile.

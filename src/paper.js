@@ -1,7 +1,7 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { normalizeTarget, pace } from './policy.js';
 import { getJson } from './openapi.js';
-import { getPage, navigate, assertAllowed } from './browser.js';
+import { getPage, navigate, assertAllowed, recoverAfterClose, CLOSED_RE } from './browser.js';
 import { readCitationMeta, findAbstract, pageKeywords, paywallHints } from './extract.js';
 import { findOaCopies, doiFromUrl, OA_SOURCES } from './oa.js';
 
@@ -62,30 +62,40 @@ export async function paperInfo({ paper }) {
   let page = null;
   let pageNote = null;
 
-  try {
-    const p = await getPage();
-    await pace(url);
-    // Open sources fill in when the page is behind a check, so no waiting for a click here.
-    const nav = await navigate(p, url, { challengeWaitMs: 12000, humanWaitMs: 0 });
-    if (nav.challenge) {
-      pageNote = `bot check at ${nav.finalUrl} (open data used instead)`;
-    } else if (!nav.download) {
-      const html = await p.content();
-      const dom = new JSDOM(html, { url: nav.finalUrl, virtualConsole: new VirtualConsole() });
-      const doc = dom.window.document;
-      const meta = readCitationMeta(doc);
-      page = {
-        url: nav.finalUrl,
-        meta,
-        abstract: findAbstract(doc),
-        keywords: pageKeywords(doc),
-        paywall: paywallHints(doc.body ? doc.body.textContent || '' : ''),
-      };
-      dom.window.close();
-      doi = doi || meta.doi || null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const p = await getPage();
+      await pace(url);
+      // Open sources fill in when the page is behind a check, so no waiting for a click here.
+      const nav = await navigate(p, url, { challengeWaitMs: 12000, humanWaitMs: 0 });
+      if (nav.challenge) {
+        pageNote = `bot check at ${nav.finalUrl} (open data used instead)`;
+      } else if (!nav.download) {
+        const html = await p.content();
+        const dom = new JSDOM(html, { url: nav.finalUrl, virtualConsole: new VirtualConsole() });
+        const doc = dom.window.document;
+        const meta = readCitationMeta(doc);
+        page = {
+          url: nav.finalUrl,
+          meta,
+          abstract: findAbstract(doc),
+          keywords: pageKeywords(doc),
+          paywall: paywallHints(doc.body ? doc.body.textContent || '' : ''),
+        };
+        dom.window.close();
+        doi = doi || meta.doi || null;
+      }
+      break;
+    } catch (e) {
+      pageNote = e.message.split('\n')[0];
+      // A closed tab is retried once in a fresh tab; other errors fall back to open data.
+      if (attempt === 0 && CLOSED_RE.test(pageNote)) {
+        pageNote = null;
+        await recoverAfterClose();
+        continue;
+      }
+      break;
     }
-  } catch (e) {
-    pageNote = e.message.split('\n')[0];
   }
 
   const cr = doi ? await crossref(doi) : null;
