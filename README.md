@@ -92,8 +92,12 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 | `journal_guide` | Finds and reads a journal's Guide for Authors. Knows Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and finds the rest through the journal page or a recent article. |
 | `web_open` | Brings the window to the front so you can log in or click a check. With `wait_seconds` it returns as soon as you are through. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR, Web of Science or Scopus once you are signed in. |
-| `web_upload` | Puts local files into a page's upload field (Zenodo, OSF, a submission system). Key and credential files are refused. |
+| `web_upload` | Puts local files into a page's upload field (Figshare, OSF Preprints, a submission system, or Zenodo and OSF without a token). Key and credential files are refused. |
+| `zenodo_deposit` | Creates a Zenodo record through the official API with your token: uploads the files, sets the metadata, publishes it with a DOI when asked. Also lists your deposits, continues and deletes drafts, edits a published record's metadata and publishes new versions. `sandbox: true` uses sandbox.zenodo.org. |
+| `osf_project` | Creates or updates an OSF project or component through the API: title, description, tags, license, files into OSF Storage, public or private, a DOI. |
+| `osf_register` | Lists the questions of an OSF registration template, saves a draft registration with your answers, and submits it (immediately or under an embargo). |
 | `ask_ai` | Asks ChatGPT (through the Codex CLI and your ChatGPT plan, highest reasoning, live web search) or Gemini (through the Gemini API and your key, newest Pro model, Google Search with sources) a question, with a paper PDF, figures or a draft attached, and waits for the answer. `pages: "3-6"` sends only those PDF pages, which saves the plan's allowance (the Free plan's runs out quickly). |
+| `ask_chatgpt_web` | Off unless you turn it on (`WEB_BRIDGE_CHATGPT_WEB=1`). Asks ChatGPT on chatgpt.com in the bridge browser, signed in with your account and with the Thinking mode on, and returns the answer as Markdown. The text of PDFs (or of chosen pages) goes into the message; up to 3 images are attached. **OpenAI's terms forbid automated use of the chat page and your account can be suspended for it; turning this on is your decision.** |
 | `ai_image` | Generates or edits an image with Gemini's image model and saves it to disk. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
 
@@ -107,6 +111,9 @@ All optional, as environment variables:
 | `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
 | `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes, and so does a page the agent is filling in or uploading to. `0` keeps the browser open. |
 | `GEMINI_API_KEY` | none. Your Gemini API key (https://aistudio.google.com/apikey), for `ask_ai` and `ai_image`. On Windows a user environment variable is enough. |
+| `ZENODO_TOKEN`, `ZENODO_SANDBOX_TOKEN` | none. A Zenodo personal access token (https://zenodo.org/account/settings/applications/tokens/new/, scopes `deposit:write` and `deposit:actions`), for `zenodo_deposit`; the sandbox one is made on sandbox.zenodo.org. |
+| `OSF_TOKEN` | none. An OSF personal access token (https://osf.io/settings/tokens/, scope `osf.full_write`), for `osf_project` and `osf_register`. |
+| `WEB_BRIDGE_CHATGPT_WEB` | off. `1` turns on `ask_chatgpt_web` (see the warning above). |
 | `WEB_BRIDGE_CODEX` | auto-detected npm install of the Codex CLI. A path to `codex.js` or the `codex` program. |
 | `WEB_BRIDGE_CHROME` | auto-detected Chrome or Edge |
 | `WEB_BRIDGE_FALLBACK_BROWSER` | the other installed browser (Edge when the main one is Chrome), used only when the main profile is stuck. A path picks the browser, `0` turns it off. |

@@ -501,6 +501,15 @@ export function callStarted() {
   writeActivity();
 }
 
+// A call that waits a long time (a ChatGPT answer with thinking) renews its
+// busy flag, so other processes do not take it for a leftover and close the
+// browser under it.
+export function heartbeat() {
+  if (!busy) return;
+  lastCall = Date.now();
+  writeActivity();
+}
+
 // holdMs: count this call as that much more recent, so the browser stays
 // longer after it (a form is half filled in, a file is still uploading). The
 // next call of this process ends the hold.
@@ -556,7 +565,7 @@ export async function challengeState(p) {
         /just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|bir dakika|making sure you.re not a bot/.test(title) ||
         /verify you are human|nsan olduğunuzu doğrulayın|enable javascript and cookies to continue|checking if the site connection is secure|performing security verification|güvenlik doğrulaması yapılıyor|press & hold|basılı tutun|unusual traffic from your computer/.test(body) ||
         (short &&
-          (/challenge-platform|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) ||
+          (/challenge-platform\/(?!scripts\/jsd)|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) ||
             /security check|güvenlik kontrolü/.test(title) ||
             /proof[- ]of[- ]work|verif(y|ying) your connection|solution found/.test(body) ||
             /pow-challenge|\.within\.website/.test(location.href)));

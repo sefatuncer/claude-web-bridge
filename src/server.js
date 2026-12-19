@@ -25,6 +25,8 @@ import { paperInfo } from './paper.js';
 import { findGuide } from './guide.js';
 import { log } from './log.js';
 import { askAI, generateImage } from './ask.js';
+import { askChatGPTWeb } from './chatgpt-web.js';
+import { zenodoDeposit, osfProject, osfRegister } from './deposit.js';
 
 const cache = new Map();
 
@@ -754,6 +756,134 @@ server.registerTool(
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   plain('ask_ai', askAI)
+);
+
+server.registerTool(
+  'ask_chatgpt_web',
+  {
+    title: 'Ask ChatGPT on chatgpt.com with Thinking on',
+    description:
+      'Ask ChatGPT on its web page, in the bridge browser with the user\'s own sign-in, with the "Thinking" mode switched ' +
+      'on, and return the answer. Only when the user has turned it on for this computer (it says so otherwise): OpenAI\'s ' +
+      'terms forbid automated extraction of output and accounts can be suspended, a risk the user accepted. Where it is on ' +
+      'and the user wants ChatGPT\'s Thinking answer, prefer it to ask_ai provider "chatgpt". The account is a Free plan: ' +
+      'files are not uploaded; the text of PDFs (pages, e.g. "3-6") and text files goes into the message (60k characters at ' +
+      'most), and at most 3 images are attached. One question per call; thinking can take minutes. The other model does ' +
+      'not see this conversation: write the question so it stands alone. The answer is an opinion, not a source. Before ' +
+      'sending the user\'s unpublished work or personal data, get their go-ahead.',
+    inputSchema: {
+      question: z.string().describe('the question, self-contained'),
+      files: z.array(z.string()).max(10).optional().describe('absolute paths: PDF and text files (their text goes into the message), up to 3 images'),
+      pages: z.string().optional().describe('PDF pages to include, e.g. "1-4,9"; use it for long papers'),
+      thinking: z.boolean().optional().describe('switch the Thinking mode on (default true)'),
+      temporary: z.boolean().optional().describe('a temporary chat that is not kept in the user\'s ChatGPT history (default false)'),
+      conversation_url: z.string().optional().describe('chatgpt.com/c/... address from an earlier answer, for a follow-up in the same chat'),
+      timeout_seconds: z.number().int().optional().describe('default 900, max 1800'),
+    },
+    annotations: { openWorldHint: true },
+  },
+  wrap('ask_chatgpt_web', async (a) => text(await askChatGPTWeb(a)))
+);
+
+const anyId = z.union([z.number().int(), z.string()]);
+const licenseArg = z
+  .union([z.string(), z.object({ name: z.string(), year: z.union([z.number().int(), z.string()]).optional(), copyright_holders: z.array(z.string()).optional() })])
+  .optional();
+
+server.registerTool(
+  'zenodo_deposit',
+  {
+    title: 'Deposit on Zenodo through its API',
+    description:
+      'Create a Zenodo record end to end through the official API with the user\'s token: draft, file upload, metadata, ' +
+      'publish (a DOI). Also: list the account\'s deposits, continue a draft (draft_id), edit a published record\'s metadata, ' +
+      'publish a new version with new files (new_version_of), delete an unpublished draft. Publishing is permanent: the ' +
+      'record and DOI cannot be deleted and files cannot change afterwards (only new versions). Set publish: true when the ' +
+      'user asked for the record to be published (in this conversation or in their standing instructions); otherwise ' +
+      'leave a draft and report its link. Never send files the user did not name. If no token is set, the error says how ' +
+      'the user makes one. sandbox: true uses sandbox.zenodo.org (test DOIs) with its own token.',
+    inputSchema: {
+      files: z.array(z.string()).max(100).optional().describe('absolute paths of the files to upload'),
+      metadata: z
+        .record(z.string(), z.any())
+        .optional()
+        .describe(
+          'Zenodo metadata: title; upload_type (publication|poster|presentation|dataset|image|video|software|lesson|other); ' +
+            'publication_type for a publication (preprint|article|conferencepaper|report|thesis|workingpaper|book|section|other); ' +
+            'description (text or HTML); creators [{name: "Family, Given", affiliation, orcid}]; access_right (open by default); ' +
+            'license ("cc-by-4.0", "cc0-1.0", "mit"...); keywords []; related_identifiers [{identifier, relation, resource_type}] ' +
+            '(e.g. the paper DOI with relation "isSupplementTo"); communities [{identifier}]; version; language; publication_date ' +
+            '(YYYY-MM-DD); notes. For a draft or a new version only the fields to change.'
+        ),
+      publish: z.boolean().optional().describe('publish now (permanent, DOI registered); default false leaves a draft'),
+      draft_id: anyId.optional().describe('an existing deposit to continue (draft) or whose metadata to edit (published)'),
+      new_version_of: anyId.optional().describe('id of the latest published version, to start its new version'),
+      replace_files: z.boolean().optional().describe('with new_version_of: drop the files carried over from the previous version'),
+      delete_draft: z.boolean().optional().describe('with draft_id: delete that unpublished draft'),
+      list: z.boolean().optional().describe('list the account\'s deposits, newest first'),
+      sandbox: z.boolean().optional().describe('use sandbox.zenodo.org for a trial run'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  plain('zenodo_deposit', zenodoDeposit)
+);
+
+server.registerTool(
+  'osf_project',
+  {
+    title: 'Create or update an OSF project through its API',
+    description:
+      'Create an OSF project or component, or update one: title, description, category, tags, license, files into OSF ' +
+      'Storage (a file with the same name gets a new version), public or private, and a DOI for a public project. Uses ' +
+      'the official API with the user\'s token; no browser. A new project starts private; public: true and doi: true ' +
+      'when the user asked for it to be public. list: true shows the account\'s projects. Next step for a ' +
+      'preregistration or a frozen record: osf_register.',
+    inputSchema: {
+      project_id: z.string().optional().describe('existing project or component id (the 5 characters in osf.io/xxxxx); omit to create one'),
+      parent_id: z.string().optional().describe('create the new node as a component under this project'),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      category: z.string().optional().describe('project (default), analysis, communication, data, hypothesis, instrumentation, methods and measures, procedure, software, other'),
+      tags: z.array(z.string()).optional(),
+      license: licenseArg.describe('"CC-BY-4.0", "CC0", "MIT", "Apache-2.0"... or {name, year, copyright_holders} (MIT and BSD need copyright_holders)'),
+      files: z.array(z.string()).max(200).optional().describe('absolute paths of files to upload to OSF Storage'),
+      public: z.boolean().optional().describe('make the project public (true) or private (false)'),
+      doi: z.boolean().optional().describe('mint a DOI for the project (it must be public; permanent)'),
+      list: z.boolean().optional().describe('list the account\'s projects'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  plain('osf_project', osfProject)
+);
+
+server.registerTool(
+  'osf_register',
+  {
+    title: 'Register an OSF project (preregistration) through its API',
+    description:
+      'Freeze an OSF project as a registration with a template: "Open-Ended Registration" (default), "OSF ' +
+      'Preregistration", "Preregistration Template from AsPredicted.org", "Secondary Data Preregistration", "Qualitative ' +
+      'Preregistration", "Generalized Systematic Review Registration" and others. First call with questions_only: true ' +
+      'to get the template\'s questions and response keys (no token needed), then call with project_id and responses. ' +
+      'Without submit it saves a draft and lists the answers still missing; submit: true registers it, which is permanent: ' +
+      'the files and answers are archived and cannot be edited or deleted, only withdrawn. Submit when the user asked for ' +
+      'the registration (in this conversation or in their standing instructions). embargo_until keeps it private until a ' +
+      'date. A registration needs a license (from the project or the license argument).',
+    inputSchema: {
+      project_id: z.string().optional().describe('the OSF project to register'),
+      draft_id: z.string().optional().describe('a draft registration from an earlier call'),
+      template: z.string().optional().describe('registration template name or id; default "Open-Ended Registration"'),
+      responses: z.record(z.string(), z.any()).optional().describe('answers keyed by response key (from questions_only)'),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      license: licenseArg.describe('license for the registration if the project has none'),
+      embargo_until: z.string().optional().describe('YYYY-MM-DD: stay private until then (more than 2 days, less than 4 years ahead)'),
+      submit: z.boolean().optional().describe('submit the registration now (permanent); default false saves a draft'),
+      questions_only: z.boolean().optional().describe('only list the template\'s questions'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  plain('osf_register', osfRegister)
 );
 
 server.registerTool(

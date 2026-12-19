@@ -113,7 +113,7 @@ export function chatUiRefusal(url) {
   try {
     const host = new URL(url).hostname.toLowerCase();
     if (!CHAT_UI.some((d) => host === d || host.endsWith('.' + d))) return null;
-    return `${host} is the chat page of an AI service. Its terms forbid automated use and can get the user's account closed, so the bridge does not click, type or upload there. Use ask_ai (provider "chatgpt" or "gemini"), which goes through the official CLI or API.`;
+    return `${host} is the chat page of an AI service. Its terms forbid automated use and can get the user's account closed, so the generic tools do not click, type or upload there. Use ask_ai (provider "chatgpt" or "gemini"), which goes through the official CLI or API, or ask_chatgpt_web where the user has turned it on.`;
   } catch {
     return null;
   }

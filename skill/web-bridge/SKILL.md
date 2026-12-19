@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, journal_calls, web_open, web_snapshot, web_click, web_type, web_upload, ask_ai, ai_image, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall, sign-in page - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches on publisher sites (ScienceDirect, Springer, Wiley, IEEE, ACM, Taylor & Francis, SAGE) and in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), Web of Science, JCR and Scopus after the user signs in, journal metrics (impact factor, WoS/JCR quartile, SCIE/SSCI index, CiteScore), journal author guidelines and templates (Guide for Authors, submission rules, yazım kuralları), special issues and calls for papers (özel sayı, makale çağrısı), and uploading files to a site the user signed in to (Zenodo, OSF projects, OSF registrations and preregistrations, OSF Preprints, Figshare, a submission system). Also to ask ChatGPT or Gemini for a second opinion on a paper, a method or a draft, with files (ask_ai), and to generate or edit an image with Gemini (ai_image).
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, journal_calls, web_open, web_snapshot, web_click, web_type, web_upload, zenodo_deposit, osf_project, osf_register, ask_ai, ask_chatgpt_web, ai_image, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall, sign-in page - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches on publisher sites (ScienceDirect, Springer, Wiley, IEEE, ACM, Taylor & Francis, SAGE) and in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), Web of Science, JCR and Scopus after the user signs in, journal metrics (impact factor, WoS/JCR quartile, SCIE/SSCI index, CiteScore), journal author guidelines and templates (Guide for Authors, submission rules, yazım kuralları), special issues and calls for papers (özel sayı, makale çağrısı), depositing and publishing on Zenodo (record, files, DOI, new versions) and on OSF (projects, files, registrations and preregistrations) through their APIs, and uploading files to other sites the user signed in to (OSF Preprints, Figshare, a submission system). Also to ask ChatGPT (on chatgpt.com with Thinking, or through Codex) or Gemini for a second opinion on a paper, a method or a draft, with files (ask_chatgpt_web, ask_ai), and to generate or edit an image with Gemini (ai_image).
 ---
 
 # Web bridge
@@ -25,8 +25,11 @@ If the tools are not visible yet, load them first. In Claude Code they can be de
 | Papers on a topic, on a publisher's site | the search URLs under "Searching publisher sites" |
 | Web of Science, JCR, Scopus, or anything behind a sign-in | `web_open(url, wait_seconds: 300)`, see "Sign-in" |
 | A search form or an interactive site | `web_read(url, mode: "browser")`, then `web_snapshot`, `web_type`, `web_click` |
-| Upload files to a site (Zenodo, OSF, a submission system) | `web_upload(files, ref)`, see "Uploading and publishing" |
-| A second opinion from ChatGPT or Gemini, with the paper attached | `ask_ai(provider, question, files, pages: "3-6")`, see "Asking another model" |
+| Put data, code or a preprint on Zenodo (DOI), a new version | `zenodo_deposit(files, metadata, publish)`, see "Uploading and publishing" |
+| An OSF project with files; a preregistration or registration | `osf_project(...)`, then `osf_register(...)` |
+| Upload to another site (Figshare, OSF Preprints, a submission system) | `web_upload(files, ref)` |
+| ChatGPT's answer with Thinking, as on chatgpt.com | `ask_chatgpt_web(question, files, pages: "3-6")`, see "Asking another model" |
+| A second opinion from ChatGPT (Codex) or Gemini, with the paper attached | `ask_ai(provider, question, files, pages: "3-6")` |
 | An image from a prompt (sketch, slide, poster, graphical-abstract draft) | `ai_image(prompt)` |
 | The user has to log in or click something | `web_open(url)` |
 
@@ -174,30 +177,38 @@ Always name the source and the year, and never mix sources up:
 
 ## Uploading and publishing (Zenodo, OSF, Figshare, submission systems)
 
-1. The user signs in: `web_open(url, wait_seconds: 300)`. For a first try on Zenodo, `https://sandbox.zenodo.org` is the practice site; its DOIs are not real.
+### Zenodo and OSF through their APIs
+
+`zenodo_deposit`, `osf_project` and `osf_register` use the official APIs with the user's own tokens: no browser, no sign-in window, nothing to click. If a token is missing, the error says how the user makes one (they save it themselves, outside the chat); tell them and stop.
+
+- **Zenodo:** `zenodo_deposit(files, metadata, publish)`. Metadata: `title`, `upload_type` (`dataset`, `software`, `publication` with `publication_type` such as `preprint` or `article`, `poster`, `presentation`, `image`, `other`), `description`, `creators` (`[{name: "Family, Given", affiliation, orcid}]`), `license` (`cc-by-4.0`, `cc0-1.0`, `mit`...), `keywords`, and `related_identifiers` (for a paper's data or code: `[{identifier: "<paper DOI>", relation: "isSupplementTo"}]`). Without `publish` it leaves a draft and returns its link and reserved DOI. Later calls take `draft_id` (continue or publish a draft, edit a published record's metadata), `new_version_of` (new files for a published record; `replace_files: true` drops the old ones), `delete_draft`, `list`. `sandbox: true` is a practice run on sandbox.zenodo.org with its own token.
+- **OSF project:** `osf_project(title, description, license, files, public, doi)` creates a private project (or a component with `parent_id`) and uploads into OSF Storage; with `project_id` it updates one (a file with the same name becomes a new version). `public: true` and `doi: true` make it public and give it a DOI. `list: true` shows the account's projects.
+- **OSF registration / preregistration:** `osf_register(questions_only: true, template)` lists the template's questions and response keys. Then `osf_register(project_id, template, responses)` saves a draft and lists what is still missing; `submit: true` registers it. `embargo_until: "YYYY-MM-DD"` keeps it private until then. A registration needs a license, from the project or the `license` argument. Templates include "Open-Ended Registration" (default), "OSF Preregistration", "Preregistration Template from AsPredicted.org", "Secondary Data Preregistration", "Qualitative Preregistration", "Generalized Systematic Review Registration".
+
+Publishing is permanent: a Zenodo record and its DOI cannot be deleted and its files cannot change (only new versions); a submitted OSF registration is frozen and can only be withdrawn, leaving a public notice. So:
+
+1. Use what the user gave you: their files, title, authors, ORCIDs, license, their own scientific text for registration answers. Ask for what is missing; never invent authors, ORCIDs, licenses or hypotheses.
+2. `publish: true` / `submit: true` when the user asked for the record to be published or registered, in this conversation or in standing instructions that say their deposits go all the way. Then do not ask again. Otherwise leave the draft and give them its link.
+3. Report the DOI and URL exactly as the result prints them, and what became permanent.
+
+### Other sites, in the browser
+
+1. The user signs in: `web_open(url, wait_seconds: 300)`. When no Zenodo or OSF token is set, the same steps work on those sites too; `https://sandbox.zenodo.org` is Zenodo's practice site, its DOIs are not real.
 2. Open the upload page with `web_read(url, mode: "browser")`, then `web_snapshot`. Start pages are in the table below.
 3. `web_upload(files: [absolute paths], ref)` with the ref of the "file upload" field or of the button that opens the file dialog. Upload only the files the user named for this. Take `web_snapshot` again until the page shows the files as uploaded.
 4. Fill the form with `web_type` and `web_click`: title, authors, description, licence, resource type. Use what the user gave you; ask for what is missing, and do not invent authors, ORCIDs or licences.
-5. Save the draft, so nothing is lost if the browser closes while you wait for the answer. Then show the user what will go out: title, authors, files, licence, visibility. Publish or submit only after they say yes to that. A published Zenodo record and its DOI cannot be deleted, and a submitted manuscript is with the journal.
+5. Save the draft, so nothing is lost if the browser closes while you wait. Publish or submit as in point 2 above: when the user asked for it. A submitted manuscript is with the journal.
 6. After publishing, read the DOI or confirmation from the page and report it as printed.
 
-Key, password and settings files are refused by `web_upload`. Never type a password; `web_type` refuses password fields.
+Key, password and settings files are refused by `web_upload` and by the API tools. Never type a password; `web_type` refuses password fields.
 
 | Site | Start page (after sign-in) | What cannot be undone |
 |---|---|---|
-| Zenodo | `https://zenodo.org/uploads/new` | Publishing: the record and its DOI stay. Files can only change through a new version. |
-| OSF project | `https://osf.io/dashboard`, "Create new project"; files go to "OSF Storage" on the project's Files page | Making the project public; a DOI can be created only for a public project. |
-| OSF registration (preregistration) | `https://osf.io/registries/osf/new` (or the project's "Registrations" tab) | Submitting: a registration is a frozen, time-stamped copy. It cannot be deleted or edited; a withdrawal leaves a public notice. An embargo (up to 4 years) keeps it private until then. |
+| Zenodo | `zenodo_deposit`; in the browser `https://zenodo.org/uploads/new` | Publishing: the record and its DOI stay. Files can only change through a new version. |
+| OSF project | `osf_project`; in the browser `https://osf.io/dashboard`, "Create new project" | Making the project public; a DOI can be created only for a public project. |
+| OSF registration (preregistration) | `osf_register`; in the browser `https://osf.io/registries/osf/new` | Submitting: a registration is a frozen, time-stamped copy. It cannot be deleted or edited; a withdrawal leaves a public notice. An embargo (up to 4 years) keeps it private until then. Other admin contributors of the project can still approve or cancel it in OSF's approval window. |
 | OSF Preprints (also PsyArXiv, SocArXiv, EdArXiv ...) | `https://osf.io/preprints/osf/submit` | Submitting to moderation; a published preprint can only be withdrawn. |
 | Figshare | `https://figshare.com/account/home` | Publishing: the item gets a DOI and stays. |
-
-### OSF registration, step by step
-
-1. Ask the user which project, which template (e.g. "OSF Preregistration", "Open-Ended Registration", "Secondary Data Preregistration") and whether to embargo.
-2. Make sure the project has the files the registration should freeze (upload them to OSF Storage first with `web_upload`).
-3. Start the registration, pick the template, and fill each page with `web_type` and `web_click`. Take `web_snapshot` after every page. Use the user's own text (hypotheses, design, sampling, analysis plan); do not write the scientific content yourself unless they ask, and then show it to them first.
-4. Leave the draft saved (OSF saves drafts as you go). Show the user the title, contributors, template answers, attached files, and public or embargo, and submit only after their yes.
-5. Report the registration URL and DOI as the page prints them. A registration may need an admin's approval within 48 hours before it is final; say so if the page shows it.
 
 ### Finding records on OSF and Zenodo
 
@@ -214,7 +225,16 @@ Add `find: "\"title\"|\"doi\""` to get just titles and DOIs. The Zenodo search p
 
 ## Asking another model (ChatGPT, Gemini)
 
-`ask_ai(provider, question, files?, depth?, web_search?)` asks another model and waits for the answer.
+`ask_chatgpt_web(question, files?, pages?, temporary?, conversation_url?)` asks ChatGPT on chatgpt.com in the bridge browser, signed in with the user's account, with the "Thinking" mode switched on, and returns the answer as Markdown (formulas as TeX, code blocks, tables).
+
+- It works only where the user turned it on (`WEB_BRIDGE_CHATGPT_WEB=1`); otherwise it says so, and `ask_ai` is the route. OpenAI's terms forbid automated use of the chat page and the account can be suspended: that risk is the user's choice, so do not turn it on yourself.
+- Where it is on and the user wants ChatGPT's Thinking answer, use it rather than `ask_ai` provider "chatgpt".
+- The plan is often Free, which limits uploads and Thinking messages. Files are not uploaded: the text of PDFs (`pages: "3-6"` for long papers) and of text files goes into the message, 60k characters at most; up to 3 images are attached. One question per call.
+- Thinking takes from seconds to minutes; the call waits (default 900 s).
+- The result gives the chat's address. Pass it as `conversation_url` for a follow-up in the same chat. `temporary: true` keeps the chat out of the user's history, but a temporary chat takes no follow-up.
+- If it says the Thinking switch is disabled, a limit was reached, or the user must sign in (`web_open("https://chatgpt.com/", wait_seconds: 300)`), tell the user; do not retry in a loop.
+
+`ask_ai(provider, question, files?, depth?, web_search?)` asks another model through its official route and waits for the answer.
 
 - `provider: "chatgpt"` runs the Codex CLI signed in with the user's ChatGPT plan. `depth: "deep"` (default) uses the highest reasoning effort (the model thinks before answering) and live web search; keep it for real questions. `depth: "fast"` still reasons, at medium effort. PDFs are turned into text first; images go along as images.
 - The ChatGPT plan (often the Free plan) has a limited usage allowance that renews periodically; Codex says when. Long inputs, many images and high reasoning use more of it. So send only what the question needs:
@@ -232,13 +252,13 @@ Add `find: "\"title\"|\"doi\""` to get just titles and DOIs. The Zenodo search p
 
 `ai_image(prompt, files?, aspect_ratio?)` makes an image with Gemini's image model, or edits and combines the given images, and saves it under the download folder (`ai-images`). Write the prompt like a brief: subject, layout, style, the exact words of every label, colours, aspect ratio. Look at the result with the Read tool, and ask again with a corrected prompt if labels or details are wrong; models often misspell text in images. Many journals forbid or restrict AI-generated figures in a manuscript (and some require a statement): check with `journal_guide(issn, find: "generative AI|AI-generated")` and tell the user before such an image goes into a submission.
 
-The chat pages of AI services (chatgpt.com, gemini.google.com, claude.ai and others) are never driven through the browser: their terms forbid automated use and accounts get closed for it. `web_click`, `web_type` and `web_upload` refuse there. Reading a shared conversation link with `web_read` is fine.
+The chat pages of AI services (chatgpt.com, gemini.google.com, claude.ai and others) are not driven with the generic tools: their terms forbid automated use and accounts get closed for it. `web_click`, `web_type` and `web_upload` refuse there. The one exception is `ask_chatgpt_web`, where the user has turned it on. Reading a shared conversation link with `web_read` is fine.
 
 ## Never
 
 - Pirate libraries (Sci-Hub, LibGen, Anna's Archive, Z-Library and mirrors), Google Scholar or SSRN. The bridge refuses them, so do not try to work around that.
 - A proxy, VPN or mirror to reach a pirate library or to get past a block. Someone else's login.
 - Typing credentials, solving CAPTCHAs, or downloading in bulk.
-- Typing into, clicking in or uploading to the chat page of an AI service. Use `ask_ai`.
+- Typing into, clicking in or uploading to the chat page of an AI service with the generic tools. Use `ask_chatgpt_web` (where the user turned it on) or `ask_ai`.
 - Sending the user's e-mail or other personal data to any service, for example to get an API key.
 - Inventing content that was not retrieved. Say what is missing.
