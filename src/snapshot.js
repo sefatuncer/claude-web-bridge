@@ -13,7 +13,9 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
     for (const el of document.querySelectorAll(SEL)) {
       const r = el.getBoundingClientRect();
       const st = getComputedStyle(el);
-      if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
+      // Upload fields are usually hidden behind a styled button; web_upload needs them.
+      const isFile = el.tagName === 'INPUT' && el.type === 'file';
+      if (!isFile && (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none')) continue;
       n += 1;
       el.setAttribute('data-wb-ref', String(n));
       if (els.length >= maxEl) continue;
@@ -31,6 +33,7 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
         el.getAttribute('alt') ||
         '';
       const item = { ref: n, role, name: String(label).replace(/\s+/g, ' ').trim().slice(0, 90) };
+      if (isFile) item.name = `file upload${el.multiple ? ' (several files)' : ''}${el.accept ? `, accepts ${el.accept}` : ''}${item.name ? `: ${item.name}` : ''}`.slice(0, 120);
       if (tag === 'a') item.href = el.href;
       if (tag === 'select') item.options = [...el.options].slice(0, 15).map((o) => o.text.trim());
       els.push(item);
@@ -55,7 +58,7 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
     '--- untrusted page content ---',
     slice,
     '--- end ---',
-    `Interactive elements (use ref with web_click / web_type):`,
+    `Interactive elements (use ref with web_click / web_type / web_upload):`,
     lines.join('\n') + more + next,
   ].join('\n');
 }

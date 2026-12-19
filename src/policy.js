@@ -76,8 +76,38 @@ export function prefersBrowser(url) {
   }
 }
 
+// A sign-in page (publisher, Clarivate, Scopus, university SSO, OpenAthens):
+// only the user can get past it, in the bridge window.
+export function loginWall(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (/^(access\.clarivate\.com|id\.elsevier\.com|idp\.springer\.com|login\.openathens\.net|my\.openathens\.net)$/.test(host)) return true;
+    // Whole host labels only: "authors.elsevier.com" is not a sign-in host.
+    if (/(^|\.)(login|signin|sso|idp|auth|wayf|shibboleth|openathens|adfs)\d*\./.test(host)) return true;
+    return /\/(login|log-in|signin|sign-in|showLogin|ssostart|wayf|Shibboleth\.sso|idp\/profile|oauth2?\/authorize|saml2?)(\/|\.|$)/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function isPublisherHost(url) {
   return prefersBrowser(url);
+}
+
+// ---------------------------------------------------------------------------
+// Uploads: only files that exist, and never key or credential files. A page
+// cannot talk an agent into sending those through the bridge.
+// ---------------------------------------------------------------------------
+
+const SECRET_FILE = /(^|[\\/])(\.env(\.[^\\/]*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(pem|key|pfx|p12|kdbx|ppk)|Login Data|Cookies|Local State)$/i;
+const SECRET_DIR = /(^|[\\/])(\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.claude|claude-web-bridge[\\/]+(chrome-profile|fallback-profile))([\\/]|$)/i;
+
+export function uploadRefusal(file) {
+  if (SECRET_DIR.test(file) || SECRET_FILE.test(file)) {
+    return `${file} looks like a key, password or settings file; the bridge does not upload those. If the user really wants it uploaded, they can do it themselves in the bridge window.`;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

@@ -150,6 +150,30 @@ function wjiLines(w) {
   return out;
 }
 
+// One line that answers "which Web of Science index, which JCR quartile",
+// from the Master Journal List and wos-journal.info results.
+const INDEX_SHORT = [[/science citation index expanded|\bSCIE\b/i, 'SCIE'], [/social sciences citation index|\bSSCI\b/i, 'SSCI'], [/arts (&|and) humanities citation index|\bAHCI\b/i, 'AHCI'], [/emerging sources citation index|\bESCI\b/i, 'ESCI']];
+export function wosVerdict(mjl, w) {
+  const raw = [mjl && mjl.status === 'found' ? mjl.core : null, w && w.status === 'found' ? w.indexes : null].filter(Boolean).join(' ; ');
+  const idx = INDEX_SHORT.filter(([re]) => re.test(raw)).map(([, n]) => n).join(' + ');
+  const index = idx ? `index ${idx}` : null;
+  if (w && w.status === 'found' && w.percentile != null) {
+    const { q, nearCut } = quartileFromPercentile(w.percentile);
+    return (
+      `WoS (JCR) quartile: ${q}${w.bestCategory ? ` in ${w.bestCategory}` : ''}${w.jif ? `, JIF ${w.jif}` : ''}${index ? `, ${index}` : ''}. ` +
+      `Source: wos-journal.info${w.dataYear ? ` (site data ${w.dataYear})` : ''}, not Clarivate; the quartile follows from the JIF percentile ${w.percentile}%` +
+      (nearCut != null ? `, which is within a point of the ${nearCut} cut, so confirm it in JCR.` : '. JCR itself is the final word when the exact rank matters.')
+    );
+  }
+  if (mjl && mjl.status === 'not found' && (!w || w.status !== 'found')) {
+    return 'WoS (JCR) quartile: none. The journal is not in the Web of Science Core Collection (Master Journal List), so it has no JIF and no JCR quartile.';
+  }
+  if (w && w.status === 'found') {
+    return `WoS (JCR) quartile: not shown${index ? ` (${index}` : ' ('}${w.jif ? `, JIF ${w.jif}` : ', no JIF listed'}; wos-journal.info gives no JIF percentile). Check JCR or the publisher line below.`;
+  }
+  return `WoS (JCR) quartile: unverified${index ? ` (${index})` : ''}. wos-journal.info gave no figures; check JCR or the publisher line below.`;
+}
+
 async function masterJournalList(p, issns) {
   for (const issn of issns) {
     const r = await pageText(p, `https://mjl.clarivate.com/search-results?issn=${issn}`, 8000);
@@ -211,10 +235,11 @@ export async function journalMetrics({ journal, homepage }) {
   }
 
   const p = await getPage();
-
+  let mjl = null;
+  let wji = null;
 
   if (issns.length) {
-    const mjl = await masterJournalList(p, issns);
+    mjl = await masterJournalList(p, issns);
     if (mjl.status === 'found') {
       lines.push(`Web of Science (Master Journal List): ${mjl.core ? `Core Collection = ${mjl.core}` : 'listed, but no Core Collection index shown'}${mjl.other ? `; other indexes: ${mjl.other}` : ''}`);
     } else if (mjl.status === 'not found') {
@@ -225,10 +250,12 @@ export async function journalMetrics({ journal, homepage }) {
   }
 
   try {
-    lines.push(...wjiLines(await wosJournalInfo(p, issns, src ? src.display_name : journal.trim())));
+    wji = await wosJournalInfo(p, issns, src ? src.display_name : journal.trim());
+    lines.push(...wjiLines(wji));
   } catch (e) {
     lines.push(`wos-journal.info: could not be read (${e.message.split('\n')[0]}).`);
   }
+  if (src || issns.length) lines.unshift(wosVerdict(mjl, wji));
 
   try {
     let r;
@@ -263,6 +290,8 @@ export async function journalMetrics({ journal, homepage }) {
   lines.push(
     'Reading guide: report the JCR (Web of Science) quartile from JCR, from the wos-journal.info line above (name the site and its data year), ' +
       'or from the publisher snippet above with its year. If none of these gives it, say the JCR quartile is unverified. ' +
+      'For an SCIE or SSCI journal the quartile that counts is this JCR one. With a JCR subscription the user can sign in once ' +
+      '(web_open("https://jcr.clarivate.com/jcr/home", wait_seconds: 300)); then search the ISSN there with web_snapshot and web_type. ' +
       `SJR (SCImago) quartiles are Scopus-based and are not JCR quartiles. If the user wants SJR, read ${scimago} with web_read; ` +
       'SCImago may show a "Verify you are human" box, and the bridge window then comes to the front for the user to click it.'
   );

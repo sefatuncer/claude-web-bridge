@@ -31,6 +31,11 @@ export const HUMAN_WAIT_MS = HEADLESS ? 0 : Math.max(0, Number(process.env.WEB_B
 // last agent session ends. 0 keeps it open until it is closed by hand.
 export const IDLE_CLOSE_MS = Math.max(0, Number(process.env.WEB_BRIDGE_IDLE_CLOSE ?? 120)) * 1000;
 
+// After a click, typed text or an upload, a form is half filled in or a file is
+// still uploading while the agent waits for the user's answer; the browser
+// stays this long after such a call unless another call follows.
+export const INTERACTIVE_HOLD_MS = 15 * 60 * 1000;
+
 // package.json is the single source of the version, so the User-Agent and the
 // MCP server version cannot drift apart again.
 export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { ACTIVITY_DIR, CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, IDLE_CLOSE_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
@@ -117,9 +117,14 @@ function spawnBrowser(exe, profileDir) {
 async function launchChrome() {
   if (!CHROME_PATH) throw new Error('Chrome or Edge not found; set WEB_BRIDGE_CHROME to chrome.exe');
   let problem;
+  // Another bridge process may be starting the browser right now, or the
+  // browser is still closing; wait for the port or for the profile to be free.
+  for (let i = 0; i < 40 && profileInUse(PROFILE_DIR); i++) {
+    if (await cdpVersion()) return false;
+    await sleep(250);
+  }
   if (profileInUse(PROFILE_DIR)) {
-    // Another bridge process may be starting the browser right now.
-    if (await waitForPort(40)) return false;
+    if (await cdpVersion()) return false;
     problem = 'the bridge profile is open in a browser whose debugging port does not answer';
   } else {
     spawnBrowser(CHROME_PATH, PROFILE_DIR);
@@ -243,9 +248,59 @@ export async function getWindowState(p) {
   }
 }
 
-async function showWindow(p) {
+// Windows does not let a background program take the foreground: the restored
+// window would only blink in the taskbar. This asks Windows directly, joined
+// to the input queue of the window that is in front now, which is the
+// documented way to hand the foreground over. Other systems bring the window
+// to the front on the calls above.
+const FRONT_PS = `
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class BridgeFront {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool f);
+  public static void Front(IntPtr h) {
+    uint x; uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out x); uint me = GetCurrentThreadId();
+    AttachThreadInput(me, fg, true);
+    if (IsIconic(h)) ShowWindow(h, 9);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    AttachThreadInput(me, fg, false);
+  }
+}
+'@
+$h = (Get-Process -Id PID_HERE -ErrorAction Stop).MainWindowHandle
+if ($h -ne [IntPtr]::Zero) { [BridgeFront]::Front($h) }
+`;
+
+async function osForeground() {
+  if (process.platform !== 'win32' || HEADLESS) return;
+  const { browser } = await getContext();
+  const s = await browser.newBrowserCDPSession();
+  let pid = null;
+  try {
+    const { processInfo } = await s.send('SystemInfo.getProcessInfo');
+    pid = (processInfo.find((x) => x.type === 'browser') || {}).id || null;
+  } finally {
+    await s.detach().catch(() => {});
+  }
+  if (!pid) return;
+  const script = Buffer.from(FRONT_PS.replace('PID_HERE', String(Number(pid))), 'utf16le').toString('base64');
+  await new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { timeout: 8000, windowsHide: true }, () => resolve());
+  });
+}
+
+// Shows the bridge window and puts it in front of the other windows.
+export async function showWindow(p) {
   await setWindowState(p, 'normal').catch(() => {});
   await p.bringToFront().catch(() => {});
+  await osForeground().catch(() => {});
 }
 
 // Close this process's tab, or, if it is the last one, turn it back into the
@@ -361,10 +416,32 @@ async function windowShown() {
   return shown === true;
 }
 
+// A university or publisher login is often a session cookie, which a browser
+// drops when it closes. Before the bridge closes the browser, session cookies
+// get an expiry date, so they stay in the browser's own cookie store and the
+// user does not have to sign in again after every automatic close. The site
+// still ends the session on its side when it wants to.
+const SESSION_COOKIE_DAYS = 7;
+async function keepSessionCookies(context) {
+  if (!context) return 0;
+  const expires = Math.floor(Date.now() / 1000) + SESSION_COOKIE_DAYS * 86400;
+  const session = (await context.cookies()).filter((c) => c.expires === -1);
+  await Promise.all(
+    session.map((c) => {
+      const { domain, path: cookiePath, ...rest } = c;
+      // A __Host- cookie must not carry a Domain attribute.
+      const where = c.name.startsWith('__Host-') ? { url: `https://${domain.replace(/^\./, '')}/` } : { domain, path: cookiePath };
+      return context.addCookies([{ ...rest, ...where, expires }]).catch(() => {});
+    })
+  );
+  return session.length;
+}
+
 // Ask the bridge browser to shut down (a normal exit, so cookies and logins
 // are saved). Works whether or not this process is attached to it.
 async function closeBrowser(reason) {
   const done = await withBrowser(async (b) => {
+    await Promise.race([keepSessionCookies(b.contexts()[0]).catch(() => 0), sleep(1500)]);
     const s = await b.newBrowserCDPSession().catch(() => null);
     if (!s) return false;
     await Promise.race([s.send('Browser.close').catch(() => {}), sleep(3000)]);
@@ -407,11 +484,14 @@ export function callStarted() {
   writeActivity();
 }
 
-export function callEnded() {
+// holdMs: count this call as that much more recent, so the browser stays
+// longer after it (a form is half filled in, a file is still uploading). The
+// next call of this process ends the hold.
+export function callEnded(holdMs = 0) {
   busy = Math.max(0, busy - 1);
-  lastCall = Date.now();
+  lastCall = Date.now() + holdMs;
   writeActivity();
-  if (!busy) scheduleIdleClose(IDLE_CLOSE_MS);
+  if (!busy) scheduleIdleClose(IDLE_CLOSE_MS + holdMs);
 }
 
 // When the agent session ends: if no other agent is in a call or has used the
@@ -568,10 +648,16 @@ async function httpRedirectTarget(url) {
 // resolving to an old http:// journal site). Follow the redirects without
 // the browser, then open the https end of the chain, or the https form of
 // the http address it ends on.
+const TRANSIENT_RE = /ERR_(CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED|HTTP2_PROTOCOL_ERROR|QUIC_PROTOCOL_ERROR|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED)/;
 async function goto(p, url) {
   try {
     return await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
   } catch (e) {
+    // A dropped connection often works on the second try.
+    if (TRANSIENT_RE.test(String(e.message))) {
+      await sleep(2500);
+      return await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    }
     if (!/ERR_BLOCKED_BY_CLIENT/.test(String(e.message))) throw e;
     const next = await httpRedirectTarget(url);
     const tries = [];
@@ -599,7 +685,8 @@ async function goto(p, url) {
 // minimized one. A check that wants a click brings the window to the front
 // and waits for the user. The bridge never clicks or solves a check itself.
 //   stopWhen: callback that ends the waiting early (a download has started).
-export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = HUMAN_WAIT_MS, stopWhen = () => false } = {}) {
+//   retryRefused: load the address once more when the site refuses the first visit.
+export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = HUMAN_WAIT_MS, stopWhen = () => false, retryRefused = true } = {}) {
   assertAllowed(url);
   let response = null;
   try {
@@ -611,9 +698,17 @@ export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = 
   await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
   let state = await challengeState(p);
   let shown = false;
+  // The window comes to the front once per navigation; if the user then turns
+  // to something else, the bridge does not take the focus a second time.
+  let fronted = false;
+  const front = async () => {
+    if (fronted) return;
+    fronted = true;
+    await showWindow(p);
+  };
   if (state !== 'none' && challengeWaitMs > 0 && !HEADLESS) {
     shown = (await getWindowState(p).catch(() => null)) !== 'normal';
-    await showWindow(p);
+    await front();
   }
   const waitWhile = async (ms, cond) => {
     const t0 = Date.now();
@@ -625,12 +720,24 @@ export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = 
   if (challengeWaitMs > 0) await waitWhile(challengeWaitMs, () => state !== 'none');
   if (state !== 'none' && state !== 'passed' && !stopWhen() && challengeWaitMs > 0 && humanWaitMs > 0 && !HEADLESS) {
     log('bot-check', p.url(), { kind: state, waitingForUserSeconds: Math.round(humanWaitMs / 1000) });
-    await showWindow(p);
+    await front();
     await waitWhile(humanWaitMs, () => state !== 'none' && state !== 'passed');
     if (state === 'passed') await waitWhile(15000, () => state !== 'none');
   }
   const challenge = state !== 'none' && !stopWhen();
   if (shown && !challenge) await setWindowState(p, 'minimized').catch(() => {});
+  // Some sites (Wiley, SAGE) answer a first visit with 403 or 503 and an
+  // almost empty page while their script checks the browser, and serve the
+  // page on the next request. One more load, after a pause; 429 (slow down)
+  // is never retried.
+  if (!challenge && retryRefused && challengeWaitMs > 0 && !stopWhen() && response && [403, 503].includes(response.status())) {
+    const len = await p.evaluate(() => (document.body ? document.body.innerText.trim().length : 0)).catch(() => 0);
+    if (len < 1500) {
+      log('refused-retry', url, { status: response.status(), chars: len });
+      await sleep(4000);
+      return navigate(p, url, { challengeWaitMs, humanWaitMs, stopWhen, retryRefused: false });
+    }
+  }
   if (!challenge) {
     await p.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
     await settle(p, { maxMs: 6000 });

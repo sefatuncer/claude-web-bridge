@@ -17,6 +17,8 @@ I built it for academic writing in medicine and engineering: reading papers, get
 - You don't need a subscription. For a paywalled paper you still get its abstract and details, and a legal open copy whenever one exists. Abstracts and copies come from Crossref, OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE and DOAJ, through anonymous requests. A university login just opens more full texts.
 - Every downloaded PDF is checked to make sure it really is a PDF, not a login page.
 - If you close the bridge window in the middle of a call, the call starts the browser again and carries on.
+- A site that refuses the first visit (Wiley and SAGE answer 403 until their script has seen the browser) is loaded a second time. A dropped connection is retried once. Anything else comes back with a plain note on what it means and what to try: a sign-in, another source, an archived copy.
+- When a site wants a login, the agent is told so, the window comes to the front once, and you sign in yourself. The agent carries on as soon as you are in. After that it can also upload files to that site for you (a Zenodo deposit, a submission system) and fill in the form; it asks you before the final Publish or Submit.
 
 ## Install
 
@@ -57,6 +59,19 @@ Gemini CLI, in `~/.gemini/settings.json`:
 }
 ```
 
+Claude Desktop, in `claude_desktop_config.json` (Settings, Developer, Edit Config), then restart the app:
+
+```json
+{
+  "mcpServers": {
+    "web-bridge": {
+      "command": "node",
+      "args": ["/path/to/claude-web-bridge/src/server.js"]
+    }
+  }
+}
+```
+
 Copying `skill/web-bridge` into `~/.claude/skills/` (or `~/.codex/skills/`) is optional, but worth it. The skill tells the agent which tool fits which job, and how to report journal metrics without mixing up sources: a SCImago quartile is not a JCR quartile.
 
 ## First run
@@ -70,10 +85,12 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 | `web_read` | Turns a page or DOI into Markdown, with citation metadata. `find: "impact factor\|quartile"` returns just the passages you need. API answers (JSON, XML) come back as they are. |
 | `paper_info` | Gets a paper's metadata (checked against Crossref), abstract and keywords, even when it's paywalled, plus any legal open copies. |
 | `web_download` | Downloads one paper PDF from a DOI, landing page or direct link. If the publisher copy is locked, it falls back to a legal open copy (arXiv, PubMed Central, Europe PMC, university repositories via OpenAIRE, open-access journals via DOAJ) and tells you which version you got. With `expect: "any"` it saves other files too (datasets, archives, images, spreadsheets); a link that ends in such a file type gets this by default. |
-| `journal_metrics` | Collects free journal metrics: Web of Science index, the JIF, category and JIF percentile from wos-journal.info (an independent site that republishes JCR figures) with the quartile that follows from it, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
+| `journal_calls` | Finds and reads a journal's special issues and calls for papers, with deadlines. Knows Elsevier, Springer, MDPI and Frontiers, and follows the link on the journal page for the rest. |
+| `journal_metrics` | Starts with one line that says which Web of Science index the journal is in and its JCR quartile. Collects free journal metrics: Web of Science index, the JIF, category and JIF percentile from wos-journal.info (an independent site that republishes JCR figures) with the quartile that follows from it, the impact factor and JCR quartile the publisher prints, and OpenAlex citation stats. |
 | `journal_guide` | Finds and reads a journal's Guide for Authors. Knows Elsevier, Springer, MDPI, Taylor & Francis, Wiley, SAGE, Frontiers, OUP and DergiPark, and finds the rest through the journal page or a recent article. |
-| `web_open` | Brings the window to the front so you can log in or click a check. |
-| `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR or Scopus. |
+| `web_open` | Brings the window to the front so you can log in or click a check. With `wait_seconds` it returns as soon as you are through. |
+| `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR, Web of Science or Scopus once you are signed in. |
+| `web_upload` | Puts local files into a page's upload field (Zenodo, OSF, a submission system). Key and credential files are refused. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
 
 ## Settings
@@ -84,7 +101,7 @@ All optional, as environment variables:
 |---|---|
 | `WEB_BRIDGE_DOWNLOAD_DIR` | `~/Downloads/web-bridge` |
 | `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
-| `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes. `0` keeps the browser open. |
+| `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes, and so does a page the agent is filling in or uploading to. `0` keeps the browser open. |
 | `WEB_BRIDGE_CHROME` | auto-detected Chrome or Edge |
 | `WEB_BRIDGE_FALLBACK_BROWSER` | the other installed browser (Edge when the main one is Chrome), used only when the main profile is stuck. A path picks the browser, `0` turns it off. |
 | `WEB_BRIDGE_CDP_PORT` | `9333` |
@@ -101,14 +118,18 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 - No proxy or mirror tricks. For papers that are not open, the skill points agents to legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses, OSTI), and then to the author or the library.
 - It downloads one paper per call, with an hourly cap. Most publisher licences forbid bulk downloading, and breaking that can get a whole university cut off.
 - Plain HTTP requests say who they are (`claude-web-bridge` in the user agent). Nothing is disguised.
-- The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. If that matters to you, close the window when you're done.
+- The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. The bridge closes the browser two minutes after the agents are done, so the port is not left open.
+- So that a university login survives that automatic close, session cookies are given a 7-day expiry in the bridge profile's own cookie store. The site can still end the session on its side.
+- The agent never types a password and never clicks a bot check. It uploads only files you name, and asks before a final Publish or Submit.
 - The log (`bridge.log`, at most two 1 MB files) keeps only site and path, never query strings, cookies or page text. Saved pages are deleted after a week.
 
 ## Türkçe kısaca
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
 
-Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, OpenAIRE üzerinden kurumsal depolar, DOAJ dergileri) o indirilir. Açık kopya yoksa skill ajanı yasal arşivlere yönlendirir: CORE, BASE, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK Tez Merkezi. Dergilerin yazar kılavuzlarını ve yayıncının yazdığı etki faktörünü de bulup okur.
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, OpenAIRE üzerinden kurumsal depolar, DOAJ dergileri) o indirilir. Açık kopya yoksa skill ajanı yasal arşivlere yönlendirir: CORE, BASE, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK Tez Merkezi. Dergilerin yazar kılavuzlarını, özel sayı ve makale çağrılarını, Web of Science indeksini ve JCR çeyreğini de bulup okur.
+
+Web of Science, JCR, Scopus ya da bir yayıncı giriş istediğinde pencere bir kez öne gelir; girişi siz yaparsınız, ajan giriş biter bitmez devam eder. Giriş yaptığınız siteye (Zenodo, OSF, dergi gönderim sistemi) ajan dosya yükleyebilir ve formu doldurabilir; son "Yayımla" ya da "Gönder" adımından önce size sorar. Tarayıcı son çağrıdan iki dakika sonra (form doldurma ya da yüklemeden sonra ve pencere önünüzdeyken 15 dakika) ve son ajan oturumu bitince kendiliğinden kapanır; girişleriniz profilde kalır.
 
 Köprünün profili takılı kalırsa (pencere donar ya da dakikalarca kapanamazsa) köprü ikinci tarayıcıyı, Chrome kuruluysa Edge'i, kendi profiliyle açar ve ajanlar devam eder. Ana profildeki girişler orada yoktur. Pencere küçültülmüş durur. "İnsan olduğunuzu doğrulayın" kutusu çıkarsa pencere öne gelir ve tıklamanızı bekler; tıkladıktan sonra ajan kendisi devam eder. Çerez pencerelerinde "Tümünü reddet" seçilir. Kurulum yukarıdaki gibi: `npm install`, sonra `claude mcp add ...`. Korsan siteler, Google Scholar ve SSRN kapalıdır; makaleler tek tek indirilir.
 

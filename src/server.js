@@ -6,12 +6,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, IDLE_CLOSE_MS, VERSION } from './config.js';
-import { normalizeTarget, prefersBrowser, blockReason, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
+import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, IDLE_CLOSE_MS, INTERACTIVE_HOLD_MS, VERSION } from './config.js';
+import { normalizeTarget, prefersBrowser, blockReason, loginWall, uploadRefusal, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
 import {
-  getPage, currentPage, navigate, withLock, setWindowState, releaseOnExit, cdpVersion, recoverAfterClose, CLOSED_RE, callStarted, callEnded,
+  getPage, currentPage, navigate, withLock, setWindowState, showWindow, releaseOnExit, cdpVersion, recoverAfterClose, CLOSED_RE, callStarted, callEnded,
   captureDownload, assertAllowed, sleep, detectChallenge, settle, isIdleUrl,
 } from './browser.js';
 import { downloadFile } from './download.js';
@@ -27,7 +27,31 @@ function text(s) {
   return { content: [{ type: 'text', text: s }] };
 }
 
-function wrap(tool, fn, { retryIfClosed = false } = {}) {
+// What a network failure means and what to do next, in place of the browser's
+// raw error text.
+function explainFailure(raw, args) {
+  const msg = String(raw).split('\nCall log')[0].trim();
+  const url = args && typeof args.url === 'string' && /^https?:/i.test(args.url) ? args.url : null;
+  const archive = url ? ` An archived copy may exist: web_read("https://web.archive.org/web/2/${url}").` : '';
+  if (/ERR_NAME_NOT_RESOLVED/.test(msg)) {
+    return `${msg}\nThe host name does not exist (DNS). Check the spelling of the address. For a paper, look it up by DOI or title with paper_info; a moved journal is found through its ISSN (journal_metrics, journal_guide).${archive}`;
+  }
+  if (/ERR_INTERNET_DISCONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/.test(msg)) {
+    return `${msg}\nThis computer has no working internet connection (or its proxy or VPN is down). Tell the user; retrying will not help until it is back.`;
+  }
+  if (/ERR_CERT_|ERR_SSL_|ERR_BAD_SSL/.test(msg)) {
+    return `${msg}\nThe site's security certificate is not valid. The bridge does not bypass that. Try the site's other address (with or without www), or the page's DOI.${archive}`;
+  }
+  if (/ERR_TOO_MANY_REDIRECTS/.test(msg)) {
+    return `${msg}\nThe site redirects in a loop, usually around a sign-in or a cookie. Call web_open with this url so the user can sign in or accept what the site asks; then call web_read without a url.`;
+  }
+  if (/ERR_CONNECTION_|ERR_TIMED_OUT|ERR_ADDRESS_UNREACHABLE|ERR_EMPTY_RESPONSE|ERR_HTTP2|ERR_QUIC|Timeout \d+ms exceeded|operation was aborted|fetch failed/i.test(msg)) {
+    return `${msg}\nThe site did not answer (it is down, slow, or refuses this network). Try once more in a minute; do not retry in a loop. If it stays unreachable, use another source for the same content (paper_info for a paper, the publisher's other address).${archive}`;
+  }
+  return msg;
+}
+
+function wrap(tool, fn, { retryIfClosed = false, holdMs = 0 } = {}) {
   return async (args) => {
     const t0 = Date.now();
     const run = () => withLock(() => fn(args || {}));
@@ -42,11 +66,11 @@ function wrap(tool, fn, { retryIfClosed = false } = {}) {
         return await run();
       }
     } catch (e) {
-      const msg = e && e.message ? e.message : String(e);
+      const msg = explainFailure(e && e.message ? e.message : String(e), args);
       log(tool, args && (args.url || args.paper), { error: msg.slice(0, 300), ms: Date.now() - t0 });
       return { content: [{ type: 'text', text: `Error: ${msg}` }], isError: true };
     } finally {
-      callEnded();
+      callEnded(holdMs);
     }
   };
 }
@@ -75,12 +99,30 @@ function header(entry) {
         'if the user has institutional access, web_open on this URL lets them log in.'
     );
   }
-  if (status && status >= 400) {
+  if (loginWall(finalUrl)) {
     lines.push(
-      (entry.markdown || '').length < 2000
-        ? `Note: the site answered HTTP ${status}; this is probably its error page.`
-        : `Note: the site answered HTTP ${status}; check whether this is an error page or the content you asked for.`
+      'Sign-in page: the site wants a login (institution, publisher or Clarivate account) before it shows this. ' +
+        'Tell the user that the bridge window will come to the front for them to sign in, then call web_open with the ' +
+        'url you wanted and wait_seconds: 300; it returns once they are in. Never type credentials yourself.'
     );
+  }
+  if (status && status >= 400) {
+    const thin = (entry.markdown || '').length < 2000;
+    const archive = `an archived copy may exist: web_read("https://web.archive.org/web/2/${finalUrl}")`;
+    if (status === 429) {
+      lines.push('Note: the site answered HTTP 429 (too many requests). Stop reading this site for a few minutes; do not retry in a loop. Use another source meanwhile (paper_info for a paper).');
+    } else if (!thin) {
+      lines.push(`Note: the site answered HTTP ${status}, but the page has content; check that it is what you asked for.`);
+    } else if (status === 404 || status === 410) {
+      lines.push(`Note: HTTP ${status}, the page does not exist (any more). Check the address; for a paper use its DOI with paper_info; ${archive}.`);
+    } else if (status === 401 || status === 403 || status === 451) {
+      lines.push(
+        `Note: HTTP ${status}, the site refuses this page (already tried twice in the browser). If it needs a sign-in or a subscription, call web_open with the url so the user can sign in. ` +
+          `If it refuses this network or country, the bridge does not go around that: use another source (paper_info for a paper), or ${archive}.`
+      );
+    } else {
+      lines.push(`Note: HTTP ${status}, the site has a problem on its side. Try once more in a minute; ${archive}.`);
+    }
   }
   return lines;
 }
@@ -337,11 +379,26 @@ async function webOpen({ url, wait_seconds = 0 }) {
     const target = normalizeTarget(url);
     await navigate(p, target, { challengeWaitMs: 0, humanWaitMs: 0 });
   }
-  await setWindowState(p, 'normal').catch(() => {});
-  await p.bringToFront().catch(() => {});
+  await showWindow(p);
   log('web_open', p.url(), { wait_seconds });
 
   const waitMs = Math.min(Math.max(wait_seconds, 0), 300) * 1000;
+  // A sign-in page: wait until the user is through it, then carry on.
+  if (waitMs > 0 && loginWall(p.url())) {
+    const from = p.url();
+    const t0 = Date.now();
+    while (Date.now() - t0 < waitMs && !p.isClosed() && loginWall(p.url())) await sleep(1000);
+    if (!loginWall(p.url())) {
+      await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+      await settle(p);
+      await setWindowState(p, 'minimized').catch(() => {});
+      return text(`The user signed in; the tab now shows ${p.url()}. Call web_read without a url or web_snapshot to go on. The login stays in the bridge profile.`);
+    }
+    return text(
+      `The sign-in page is still showing after ${wait_seconds}s (${from}). The window stays open for the user. ` +
+        'Ask them to finish signing in and to tell you when done, then call web_read without a url or web_snapshot.'
+    );
+  }
   if (waitMs > 0 && (await detectChallenge(p))) {
     const t0 = Date.now();
     while (Date.now() - t0 < waitMs && (await detectChallenge(p))) await sleep(1000);
@@ -396,6 +453,54 @@ async function webClick({ ref }) {
   return text(await takeSnapshot(p, { maxChars: 8000 }));
 }
 
+async function webUpload({ files, ref }) {
+  const p = currentPage();
+  if (!p || isIdleUrl(p.url())) throw new Error('No page is open in the bridge tab. Open the upload page first (web_read with mode="browser", or web_open).');
+  assertAllowed(p.url());
+  if (loginWall(p.url())) throw new Error('The tab shows a sign-in page. Call web_open so the user can sign in, then open the upload page.');
+  const list = (Array.isArray(files) ? files : [files]).map((f) => String(f || '').trim()).filter(Boolean);
+  if (!list.length) throw new Error('No files given.');
+  let bytes = 0;
+  for (const f of list) {
+    if (!path.isAbsolute(f)) throw new Error(`Give absolute paths: ${f}`);
+    const st = fs.existsSync(f) ? fs.statSync(f) : null;
+    if (!st || !st.isFile()) throw new Error(`Not a file: ${f}`);
+    const refusal = uploadRefusal(f);
+    if (refusal) throw new Error(refusal);
+    bytes += st.size;
+  }
+  let loc;
+  if (ref != null) {
+    loc = refLocator(p, ref);
+    if ((await loc.count()) === 0) throw new Error(`No element with ref ${ref}. Call web_snapshot again; refs change after navigation.`);
+  } else {
+    loc = p.locator('input[type=file]').first();
+    if ((await loc.count()) === 0) throw new Error('The page has no file field. Call web_snapshot and pass the ref of its "Upload" / "Choose files" button.');
+  }
+  const isInput = await loc.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file');
+  if (isInput) {
+    await loc.setInputFiles(list, { timeout: 120000 });
+  } else {
+    // A button that opens the file dialog: the bridge answers the dialog.
+    let chooser;
+    try {
+      [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 10000 }), loc.click({ timeout: 10000 })]);
+    } catch (e) {
+      throw new Error(`The click on ref ${ref} did not open a file dialog. Call web_snapshot and use the "file upload" field or the button that opens the dialog. (${String(e.message).split('\n')[0]})`);
+    }
+    await chooser.setFiles(list, { timeout: 120000 });
+  }
+  await settle(p, { maxMs: 10000, quietMs: 1500 });
+  const host = new URL(p.url()).hostname;
+  log('web_upload', p.url(), { files: list.length, bytes });
+  return text(
+    `Gave ${list.length} file(s), ${bytes} bytes, to the upload field on ${host}: ${list.map((f) => path.basename(f)).join(', ')}.\n` +
+      'Large files go on uploading in the page; take web_snapshot again until the page shows them as uploaded. ' +
+      'Nothing is published or submitted by this call. Before a click that publishes, submits or sends for good, tell the user what will go out and get their go-ahead.\n' +
+      (await takeSnapshot(p, { maxChars: 6000 }))
+  );
+}
+
 async function webType({ ref, text: value, submit = false }) {
   const p = currentPage();
   if (!p) throw new Error('No bridge tab is open.');
@@ -434,7 +539,7 @@ async function webStatus() {
       `Default download dir: ${DEFAULT_DOWNLOAD_DIR}`,
       `This process's tab: ${p && !isIdleUrl(p.url()) ? p.url() : 'none'}`,
       `Waits for a click on "Verify you are human" checks: ${HUMAN_WAIT_MS ? `${HUMAN_WAIT_MS / 1000}s` : 'no'}`,
-      `Closes the browser: ${IDLE_CLOSE_MS ? `when no agent has used it for ${IDLE_CLOSE_MS / 1000}s, and when the last agent session ends` : 'no (WEB_BRIDGE_IDLE_CLOSE=0)'}`,
+      `Closes the browser: ${IDLE_CLOSE_MS ? `when no agent has used it for ${IDLE_CLOSE_MS / 1000}s (${INTERACTIVE_HOLD_MS / 60000} min after a click, typed text or an upload, and while its window is in front), and when the last agent session ends` : 'no (WEB_BRIDGE_IDLE_CLOSE=0)'}`,
       `Downloads in the last hour: ${q.lastHour} ${JSON.stringify(q.byHost)}`,
       'Blocked: Sci-Hub, LibGen, Anna\'s Archive, Z-Library and mirrors, Google Scholar, SSRN, local/private addresses.',
     ].join('\n')
@@ -522,11 +627,11 @@ server.registerTool(
     description:
       'Bring the bridge Chrome window to the front (optionally at a URL) so the USER can log in (university SSO, ' +
       'OpenAthens, publisher or Clarivate account) or click a bot check. The bridge never types passwords and never ' +
-      'solves CAPTCHAs. Tell the user what to do in that window first; with wait_seconds it returns as soon as a bot ' +
-      'check clears.',
+      'solves CAPTCHAs. Tell the user what to do in that window first; with wait_seconds it returns as soon as the ' +
+      'user is past a sign-in page or a bot check, and the window minimizes again. The window comes to the front once.',
     inputSchema: {
       url: z.string().optional().describe('URL to open; omit to just show the window'),
-      wait_seconds: z.number().int().optional().describe('if a bot check is showing, wait up to this many seconds (max 300) for the user to pass it. Tell the user what to click BEFORE calling.'),
+      wait_seconds: z.number().int().optional().describe('if a sign-in page or a bot check is showing, wait up to this many seconds (max 300) for the user to get past it. Tell the user what to do BEFORE calling.'),
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -557,7 +662,7 @@ server.registerTool(
     inputSchema: { ref: z.number().int().describe('element ref from web_snapshot') },
     annotations: { readOnlyHint: false, openWorldHint: true },
   },
-  wrap('web_click', webClick)
+  wrap('web_click', webClick, { holdMs: INTERACTIVE_HOLD_MS })
 );
 
 server.registerTool(
@@ -572,7 +677,28 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
   },
-  wrap('web_type', webType)
+  wrap('web_type', webType, { holdMs: INTERACTIVE_HOLD_MS })
+);
+
+server.registerTool(
+  'web_upload',
+  {
+    title: 'Give files to an upload field in the bridge tab',
+    description:
+      'Put local files into the upload field of the page in the bridge tab: a Zenodo, OSF or Figshare deposit, a ' +
+      'journal submission system, any form with "Choose files". The user signs in first (web_open); then open the ' +
+      'upload page, call web_snapshot, and pass the ref of the "file upload" field or of the button that opens the ' +
+      'file dialog (without ref, the first file field of the page is used). Fill the form with web_type and web_click. ' +
+      'Upload only files the user named for this purpose; key and credential files are refused. Uploading does not ' +
+      'publish. A click that publishes, submits or sends for good (a Zenodo record and its DOI cannot be deleted) ' +
+      'needs the user\'s go-ahead first: show them the title, files and visibility that will go out.',
+    inputSchema: {
+      files: z.array(z.string()).min(1).max(20).describe('absolute paths of the files to upload'),
+      ref: z.number().int().optional().describe('ref of the file field or upload button from web_snapshot; default: the first file field on the page'),
+    },
+    annotations: { readOnlyHint: false, openWorldHint: true },
+  },
+  wrap('web_upload', webUpload, { holdMs: INTERACTIVE_HOLD_MS })
 );
 
 server.registerTool(
@@ -617,6 +743,44 @@ server.registerTool(
       const found = await findGuide({ journal, homepage });
       const res = await webRead({ offset, max_chars, find, extract: find ? 'full' : 'article' });
       const head = `Author guidelines${found.journal ? ` for ${found.journal}` : ''}: ${found.url} (found via ${found.how})\n`;
+      return text(head + res.content[0].text);
+    },
+    { retryIfClosed: true }
+  )
+);
+
+server.registerTool(
+  'journal_calls',
+  {
+    title: 'Journal special issues and calls for papers',
+    description:
+      'Find and read a journal\'s special issues and calls for papers: open special issues, article collections, ' +
+      'Springer collections, MDPI Special Issues, Frontiers Research Topics, with their titles, guest editors and ' +
+      'submission deadlines as the journal\'s own site lists them. Give an ISSN, a title or the journal page URL. Uses ' +
+      'known publisher URL patterns (Elsevier, Springer, MDPI, Frontiers) and otherwise the matching link on the ' +
+      'journal page. find="deadline|security" returns only those passages; without it the whole list comes as ' +
+      'Markdown in chunks, and web_read(url, offset) continues. Open one call with web_read for its scope and dates. ' +
+      'Report deadlines as printed, with the page URL; a call that the page does not list is not confirmed.',
+    inputSchema: {
+      journal: z.string().describe('ISSN, journal title, or journal page URL'),
+      homepage: z.string().optional().describe('journal page URL, if the title lookup picks the wrong site'),
+      find: z.string().optional().describe('words to look for in the list, separated by | (topic words, "deadline")'),
+      offset: z.number().int().min(0).optional(),
+      max_chars: z.number().int().optional(),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  wrap(
+    'journal_calls',
+    async ({ journal, homepage, find, offset = 0, max_chars }) => {
+      const found = await findGuide({ journal, homepage, kind: 'calls' });
+      const res = await webRead({ offset, max_chars, find, extract: 'full' });
+      let head = `Special issues and calls for papers${found.journal ? ` of ${found.journal}` : ''}: ${found.url} (found via ${found.how})\n`;
+      // The journal page pointed to another site: usually the publisher's list for all its journals.
+      const host = (u) => new URL(u).hostname.replace(/^www\./, '');
+      if (found.home && host(found.url) !== host(found.home)) {
+        head += `Note: this page is on ${host(found.url)}, not on the journal's own site, and may list calls of many journals. Keep only entries that name this journal${found.journal ? ` (find: "${found.journal}")` : ''}.\n`;
+      }
       return text(head + res.content[0].text);
     },
     { retryIfClosed: true }

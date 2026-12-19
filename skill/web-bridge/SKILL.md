@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, web_open, web_snapshot, web_click, web_type, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), journal metrics (impact factor, WoS/JCR quartile, Web of Science index, CiteScore) and journal author guidelines (Guide for Authors, submission rules, yazım kuralları).
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, journal_calls, web_open, web_snapshot, web_click, web_type, web_upload, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall, sign-in page - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches on publisher sites (ScienceDirect, Springer, Wiley, IEEE, ACM, Taylor & Francis, SAGE) and in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), Web of Science, JCR and Scopus after the user signs in, journal metrics (impact factor, WoS/JCR quartile, SCIE/SSCI index, CiteScore), journal author guidelines and templates (Guide for Authors, submission rules, yazım kuralları), special issues and calls for papers (özel sayı, makale çağrısı), and uploading files to a site the user signed in to (Zenodo, OSF, a submission system).
 ---
 
 # Web bridge
@@ -19,8 +19,13 @@ If the tools are not visible yet, load them first. In Claude Code they can be de
 | The PDF of a paper | `web_download(doi)` |
 | Full text that is not open, or a paper or thesis without a DOI | the archives under "Finding legal full text" |
 | Impact factor, JCR quartile, Web of Science index | `journal_metrics(issn)` |
-| Author guidelines, word limits, reference style, templates | `journal_guide(issn, find: "word limit\|abstract")` |
+| Author guidelines, word limits, reference style | `journal_guide(issn, find: "word limit\|abstract")` |
+| The journal's Word or LaTeX template | `journal_guide(issn, find: "template\|LaTeX")`, then `web_download(link, expect: "any")` |
+| Special issues, calls for papers, deadlines | `journal_calls(issn, find: "deadline")` |
+| Papers on a topic, on a publisher's site | the search URLs under "Searching publisher sites" |
+| Web of Science, JCR, Scopus, or anything behind a sign-in | `web_open(url, wait_seconds: 300)`, see "Sign-in" |
 | A search form or an interactive site | `web_read(url, mode: "browser")`, then `web_snapshot`, `web_type`, `web_click` |
+| Upload files to a site (Zenodo, OSF, a submission system) | `web_upload(files, ref)`, see "Uploading and publishing" |
 | The user has to log in or click something | `web_open(url)` |
 
 ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
@@ -41,8 +46,61 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 - If the result still says a check is showing, ask the user to click it, then call `web_open(url, wait_seconds: 120)`. It returns once the check clears; then call `web_read()` without a url. The clearance stays in the bridge profile, so the site usually does not ask again for a while.
 - Cookie banners are answered with the banner's own "Reject all" / "Necessary only" button, and banners are left out of the text.
 - For a login (university SSO, OpenAthens, publisher or Clarivate account), call `web_open(url)` and let the user log in in that window. Never type credentials.
-- The browser closes by itself two minutes after the last call of any agent, and when the last agent session ends; the next call starts it again (a few seconds, logins and cleared checks are kept). A page opened with `web_open` and left unused for longer is gone, so open it again before `web_snapshot` or `web_click`. A window in front of the user stays up to 15 minutes.
+- The browser closes by itself two minutes after the last call of any agent, and when the last agent session ends; the next call starts it again (a few seconds, logins and cleared checks are kept). A page opened with `web_open` and left unused for longer is gone, so open it again before `web_snapshot` or `web_click`. A window in front of the user stays up to 15 minutes, and so does the page after `web_click`, `web_type` or `web_upload` (a half-filled form, a running upload). Session logins are kept across the close as well.
 - If the main bridge profile is stuck (its window hangs or is still closing), the bridge starts a second browser, usually Edge, with a profile of its own. Reading works the same, but logins and cleared checks of the main profile are not there. `web_status` shows which browser runs.
+- The window comes to the front once when the user is needed. If they turn to something else, the bridge does not take the focus again; say in the chat what is waiting in the bridge window.
+
+## Sign-in: Web of Science, JCR, Scopus, publisher accounts
+
+Only the user signs in. The bridge reaches what their institution or account reaches, nothing more.
+
+1. A result that says "Sign-in page" means the site wants a login. Tell the user which site, and that the bridge window is coming to the front.
+2. Call `web_open(url, wait_seconds: 300)` with the page you wanted. It returns as soon as the user is past the sign-in page, and the window minimizes again. If it returns with the sign-in page still showing, wait for the user to say they are done.
+3. Go on with `web_read()` without a url, or with `web_snapshot`, `web_type`, `web_click`. Take a new snapshot after every navigation.
+
+Entry points:
+
+| Site | URL | Without a login |
+|---|---|---|
+| Web of Science | `https://www.webofscience.com/wos/woscc/basic-search` | sign-in page |
+| Journal Citation Reports | `https://jcr.clarivate.com/jcr/home` | sign-in page |
+| Scopus | `https://www.scopus.com` | preview only: sources with CiteScore (`https://www.scopus.com/sources`) and author profiles |
+| Master Journal List (which WoS index a journal is in) | `https://mjl.clarivate.com/search-results?issn=<ISSN>` | open |
+
+University access usually goes through the "institutional sign in" link of the site, or through the library's own link (EZproxy, OpenAthens); the user knows which. After one login the session usually lasts for days.
+
+## Searching publisher sites
+
+These search pages are open; read them with `web_read(url, find: "<a distinctive word>")`. Put the query in place of `<words>` (spaces as `+` or `%20`). Then pass a result to `paper_info`.
+
+| Publisher | Search URL |
+|---|---|
+| Elsevier ScienceDirect | `https://www.sciencedirect.com/search?qs=<words>` |
+| Springer Nature Link | `https://link.springer.com/search?query=<words>` |
+| Wiley Online Library | `https://onlinelibrary.wiley.com/action/doSearch?AllField=<words>` |
+| IEEE Xplore | `https://ieeexplore.ieee.org/search/searchresult.jsp?queryText=<words>` |
+| ACM Digital Library | `https://dl.acm.org/action/doSearch?AllField=<words>` |
+| Taylor & Francis | `https://www.tandfonline.com/action/doSearch?AllField=<words>` |
+| SAGE Journals | `https://journals.sagepub.com/action/doSearch?AllField=<words>` |
+
+For a literature search across publishers, an index is better than seven site searches: Crossref, OpenAlex, Semantic Scholar or PubMed through other tools, or Web of Science and Scopus after a sign-in. Read a few result pages, not hundreds; the bridge paces itself and publishers block fast readers.
+
+## When a site cannot be reached
+
+The bridge already waits out automatic checks, loads a page a second time when the first visit is refused (Wiley and SAGE do that), and retries a dropped connection once. What is left comes back with a note that says what to do. In short:
+
+| What came back | What it means | Next step |
+|---|---|---|
+| "bot check is still showing" | a check wants a person | tell the user, then `web_open(url, wait_seconds: 120)` |
+| "Sign-in page" | login needed | the steps under "Sign-in" |
+| HTTP 401, 403 or 451 with almost no text | the site refuses this page, network or country | `web_open` if a login may help; otherwise another source. Never a proxy, VPN or mirror to get around it |
+| HTTP 429 | too many requests | stop reading that site for a few minutes; use another source meanwhile |
+| HTTP 404 or 410, or a host name that does not exist | the page is gone or the address is wrong | the DOI through `paper_info`; an archived copy at `https://web.archive.org/web/2/<url>` |
+| timeouts, connection errors, HTTP 5xx | the site is down or slow | one more try after a minute, then another source or the archived copy |
+| certificate errors | the site's certificate is not valid | the bridge does not bypass it; try the site's other address |
+| no internet connection | this computer is offline | tell the user |
+
+Do not retry the same address in a loop, and say plainly what could not be read.
 
 ## Papers
 
@@ -90,10 +148,12 @@ If the user has university remote access (EZproxy, OpenAthens, VPN), they log in
 - the Impact Factor, JCR quartile and CiteScore lines on the publisher's own journal page,
 - OpenAlex citation stats.
 
+The first line of the result is the answer to "which index, which quartile": for example `WoS (JCR) quartile: Q1 in COMPUTER SCIENCE, INFORMATION SYSTEMS, JIF 6.8, index SCIE`, with its source. For a journal in SCIE or SSCI, the quartile that counts is this JCR (Web of Science) quartile, not the SCImago one. When the user asks for a journal's quartile, give this one first.
+
 Always name the source and the year, and never mix sources up:
 
 - **JCR (Clarivate)**: Journal Impact Factor and JIF quartile per category. This is what people mean by "WoS quartile".
-  - JCR itself needs a subscription at jcr.clarivate.com.
+  - JCR itself needs a subscription at jcr.clarivate.com. If the user has one, they sign in once (see "Sign-in"); then search the ISSN there. That is the final word, with the rank in every category.
   - Without one, use the wos-journal.info line: an independent site (not Clarivate) that republishes JCR figures. Its "Percentage rank" is the JIF percentile of the best category; the quartile follows from it (Q1 >= 75, Q2 >= 50, Q3 >= 25, else Q4). Report it as "according to wos-journal.info (data year)". When the result says the percentile is within a point of a cut, say the quartile needs confirming in JCR.
   - A publisher's statement (e.g. MDPI's "JCR - Q2 (category)", Elsevier's "5.9 Impact Factor") is another source. Report it as "according to the publisher's site", with the year when shown.
   - If none of these states a quartile, say the JCR quartile is unverified.
@@ -105,6 +165,21 @@ Always name the source and the year, and never mix sources up:
 ## Author guidelines
 
 `journal_guide(ISSN, title or journal URL)` finds and reads a journal's Guide for Authors, Submission guidelines or DergiPark "Yazım kuralları". It knows the URL patterns of the large publishers. For other journals it follows the link on the journal page, or on a recent article when the journal has no listed homepage. Pass `find` for specific rules. Quote the rules from the guide, not from memory.
+
+## Special issues and calls for papers
+
+`journal_calls(ISSN, title or journal URL)` finds the journal's own list: Elsevier special issues and calls for papers, Springer collections, MDPI Special Issues, Frontiers Research Topics; for other publishers it follows the matching link on the journal page. Pass `find` with topic words or `deadline`. When the result notes that the page is the publisher's list for all its journals (Taylor & Francis), keep only the entries that name this journal. Open one call with `web_read` for its scope, guest editors and dates. Report deadlines as the page prints them, with the URL. A call seen only on a third-party list is not confirmed until the journal's page shows it; invitations by e-mail to "special issues" are a common predatory pattern, so check the journal page.
+
+## Uploading and publishing (Zenodo, OSF, Figshare, submission systems)
+
+1. The user signs in: `web_open(url, wait_seconds: 300)`. For a first try on Zenodo, `https://sandbox.zenodo.org` is the practice site; its DOIs are not real.
+2. Open the upload page (Zenodo: `https://zenodo.org/uploads/new`) with `web_read(url, mode: "browser")`, then `web_snapshot`.
+3. `web_upload(files: [absolute paths], ref)` with the ref of the "file upload" field or of the button that opens the file dialog. Upload only the files the user named for this. Take `web_snapshot` again until the page shows the files as uploaded.
+4. Fill the form with `web_type` and `web_click`: title, authors, description, licence, resource type. Use what the user gave you; ask for what is missing, and do not invent authors, ORCIDs or licences.
+5. Save the draft, so nothing is lost if the browser closes while you wait for the answer. Then show the user what will go out: title, authors, files, licence, visibility. Publish or submit only after they say yes to that. A published Zenodo record and its DOI cannot be deleted, and a submitted manuscript is with the journal.
+6. After publishing, read the DOI or confirmation from the page and report it as printed.
+
+Key, password and settings files are refused by `web_upload`. Never type a password; `web_type` refuses password fields.
 
 ## Never
 
