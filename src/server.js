@@ -6,12 +6,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, VERSION } from './config.js';
+import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, IDLE_CLOSE_MS, VERSION } from './config.js';
 import { normalizeTarget, prefersBrowser, blockReason, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
 import {
-  getPage, currentPage, navigate, withLock, setWindowState, closeOwnPage, cdpVersion, recoverAfterClose, CLOSED_RE,
+  getPage, currentPage, navigate, withLock, setWindowState, releaseOnExit, cdpVersion, recoverAfterClose, CLOSED_RE, callStarted, callEnded,
   captureDownload, assertAllowed, sleep, detectChallenge, settle, isIdleUrl,
 } from './browser.js';
 import { downloadFile } from './download.js';
@@ -31,6 +31,7 @@ function wrap(tool, fn, { retryIfClosed = false } = {}) {
   return async (args) => {
     const t0 = Date.now();
     const run = () => withLock(() => fn(args || {}));
+    callStarted();
     try {
       try {
         return await run();
@@ -44,6 +45,8 @@ function wrap(tool, fn, { retryIfClosed = false } = {}) {
       const msg = e && e.message ? e.message : String(e);
       log(tool, args && (args.url || args.paper), { error: msg.slice(0, 300), ms: Date.now() - t0 });
       return { content: [{ type: 'text', text: `Error: ${msg}` }], isError: true };
+    } finally {
+      callEnded();
     }
   };
 }
@@ -431,6 +434,7 @@ async function webStatus() {
       `Default download dir: ${DEFAULT_DOWNLOAD_DIR}`,
       `This process's tab: ${p && !isIdleUrl(p.url()) ? p.url() : 'none'}`,
       `Waits for a click on "Verify you are human" checks: ${HUMAN_WAIT_MS ? `${HUMAN_WAIT_MS / 1000}s` : 'no'}`,
+      `Closes the browser: ${IDLE_CLOSE_MS ? `when no agent has used it for ${IDLE_CLOSE_MS / 1000}s, and when the last agent session ends` : 'no (WEB_BRIDGE_IDLE_CLOSE=0)'}`,
       `Downloads in the last hour: ${q.lastHour} ${JSON.stringify(q.byHost)}`,
       'Blocked: Sci-Hub, LibGen, Anna\'s Archive, Z-Library and mirrors, Google Scholar, SSRN, local/private addresses.',
     ].join('\n')
@@ -654,7 +658,7 @@ let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  await Promise.race([closeOwnPage(), sleep(2000)]);
+  await Promise.race([releaseOnExit(), sleep(4000)]);
   process.exit(0);
 }
 process.stdin.on('end', shutdown);

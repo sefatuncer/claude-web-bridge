@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
+import { ACTIVITY_DIR, CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, IDLE_CLOSE_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
 import { log } from './log.js';
 
@@ -24,7 +24,7 @@ const IDLE_URL =
       '<p><b>claude-web-bridge</b></p>' +
       '<p>AI agents on this computer open pages in this window. Nothing is open right now.</p>' +
       '<p>It comes to the front only when a page needs you, for example a "Verify you are human" box. ' +
-      'You can leave it minimized or close it; it starts again when needed.</p>'
+      'It closes by itself when the agents are done, and you can also close it; it starts again when needed.</p>'
   );
 // The window starts off-screen and is minimized as soon as the bridge attaches,
 // so starting Chrome does not flash an empty window. It is moved on-screen
@@ -248,14 +248,189 @@ async function showWindow(p) {
   await p.bringToFront().catch(() => {});
 }
 
-// On exit: close this process's tab, or, if it is the last one, turn it back
-// into the idle tab so the window stays and the next agent reuses it.
+// Close this process's tab, or, if it is the last one, turn it back into the
+// idle tab so the window stays and the next agent reuses it.
 export async function closeOwnPage() {
   const p = currentPage();
   if (!p) return;
   const others = p.context().pages().filter((x) => x !== p && !x.isClosed());
   if (others.length) await p.close().catch(() => {});
   else await p.goto(IDLE_URL).catch(() => {});
+}
+
+// Closing the browser when the work is done. Every bridge process (Claude
+// sessions, subagents, Codex, Gemini) shares the one browser, so a process may
+// close it only when no process is in a call and none has used it for
+// IDLE_CLOSE_MS. Each process keeps ACTIVITY_DIR/<pid>.json up to date: busy
+// while a call runs, and the time of its last call.
+const ACTIVITY_FILE = path.join(ACTIVITY_DIR, `${process.pid}.json`);
+const STALE_BUSY_MS = 15 * 60 * 1000; // a call never takes this long; a busy flag this old is left over
+const SHOWN_IDLE_MS = 15 * 60 * 1000; // a window the user is working in stays this long
+let busy = 0;
+let lastCall = 0;
+let idleTimer = null;
+
+function writeActivity() {
+  try {
+    fs.writeFileSync(ACTIVITY_FILE, JSON.stringify({ busy: busy > 0, last: lastCall }));
+  } catch {
+    // the folder was removed; the next call writes it again
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+// Latest use of the browser by any bridge process: Infinity while one is in
+// a call. Files of processes that have ended are removed.
+function latestUse({ includeSelf = true } = {}) {
+  let latest = 0;
+  let names = [];
+  try {
+    names = fs.readdirSync(ACTIVITY_DIR);
+  } catch {
+    return 0;
+  }
+  for (const n of names) {
+    const pid = Number(path.basename(n, '.json'));
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (pid === process.pid && !includeSelf) continue;
+    const file = path.join(ACTIVITY_DIR, n);
+    if (pid !== process.pid && !processAlive(pid)) {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // removed by another process
+      }
+      continue;
+    }
+    let a;
+    try {
+      a = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue; // being written
+    }
+    if (a.busy && Date.now() - (a.last || 0) < STALE_BUSY_MS) return Infinity;
+    latest = Math.max(latest, a.last || 0);
+  }
+  return latest;
+}
+
+// Runs fn(browser) on this process's connection, or on a short-lived one if
+// this process is not attached. Returns null if the browser is not running.
+async function withBrowser(fn) {
+  if (!(await cdpVersion())) return null;
+  const c = connecting ? await connecting.catch(() => null) : null;
+  if (c && c.browser.isConnected()) return fn(c.browser);
+  const b = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 10000 }).catch(() => null);
+  if (!b) return null;
+  try {
+    return await fn(b);
+  } finally {
+    await b.close().catch(() => {}); // only disconnects; the browser keeps running
+  }
+}
+
+// A window on the screen and not minimized is one the user is working in:
+// web_open put it in front for a login or a check, or a check is waiting for
+// a click. The window the bridge starts lies off-screen, and opening another
+// agent's tab un-minimizes it there, so the position counts as well.
+async function windowShown() {
+  const shown = await withBrowser(async (b) => {
+    for (const p of b.contexts()[0]?.pages() || []) {
+      if (p.isClosed()) continue;
+      const s = await p.context().newCDPSession(p).catch(() => null);
+      if (!s) continue;
+      try {
+        const { bounds } = await s.send('Browser.getWindowForTarget');
+        if (bounds.windowState !== 'minimized' && bounds.left > -10000 && bounds.top > -10000) return true;
+      } catch {
+        // the tab closed meanwhile
+      } finally {
+        await s.detach().catch(() => {});
+      }
+    }
+    return false;
+  });
+  return shown === true;
+}
+
+// Ask the bridge browser to shut down (a normal exit, so cookies and logins
+// are saved). Works whether or not this process is attached to it.
+async function closeBrowser(reason) {
+  const done = await withBrowser(async (b) => {
+    const s = await b.newBrowserCDPSession().catch(() => null);
+    if (!s) return false;
+    await Promise.race([s.send('Browser.close').catch(() => {}), sleep(3000)]);
+    return true;
+  });
+  if (!done) return false;
+  page = null;
+  connecting = null;
+  log('browser_closed', null, { reason });
+  return true;
+}
+
+function scheduleIdleClose(ms) {
+  if (!IDLE_CLOSE_MS) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    closeIfIdle().catch(() => {});
+  }, Math.max(1000, ms));
+  idleTimer.unref();
+}
+
+async function closeIfIdle() {
+  if (busy) return;
+  const latest = latestUse();
+  if (latest === Infinity) return scheduleIdleClose(IDLE_CLOSE_MS); // another agent is in a call
+  const wait = latest + IDLE_CLOSE_MS - Date.now();
+  if (wait > 1000) return scheduleIdleClose(wait); // another agent used it more recently
+  if (Date.now() - latest < SHOWN_IDLE_MS && (await windowShown())) {
+    return scheduleIdleClose(Math.min(IDLE_CLOSE_MS, latest + SHOWN_IDLE_MS - Date.now()));
+  }
+  await closeBrowser(`idle ${Math.round(IDLE_CLOSE_MS / 1000)}s`);
+}
+
+export function callStarted() {
+  busy++;
+  lastCall = Date.now();
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  writeActivity();
+}
+
+export function callEnded() {
+  busy = Math.max(0, busy - 1);
+  lastCall = Date.now();
+  writeActivity();
+  if (!busy) scheduleIdleClose(IDLE_CLOSE_MS);
+}
+
+// When the agent session ends: if no other agent is in a call or has used the
+// browser within IDLE_CLOSE_MS, close the browser, even a window left in
+// front, because no process would be left to close it later. Otherwise only
+// give back this process's tab and let the others close it when they are done.
+export async function releaseOnExit() {
+  clearTimeout(idleTimer);
+  try {
+    fs.unlinkSync(ACTIVITY_FILE);
+  } catch {
+    // never made a call
+  }
+  const others = latestUse({ includeSelf: false });
+  if (IDLE_CLOSE_MS && others !== Infinity && Date.now() - others >= IDLE_CLOSE_MS) {
+    await closeBrowser('last agent session ended');
+  } else {
+    await closeOwnPage();
+  }
 }
 
 // Serialise tool calls within one process: they share one tab.

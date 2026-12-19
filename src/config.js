@@ -16,6 +16,9 @@ export const PAGES_DIR = path.join(DATA_DIR, 'pages');
 export const STAGING_DIR = path.join(DATA_DIR, 'downloads-staging');
 export const LOG_FILE = path.join(DATA_DIR, 'logs', 'bridge.log');
 export const STATE_FILE = path.join(DATA_DIR, 'state.json');
+// One small file per bridge process, so the processes that share the browser
+// know whether any of them is still using it.
+export const ACTIVITY_DIR = path.join(DATA_DIR, 'activity');
 
 export const DEFAULT_DOWNLOAD_DIR = process.env.WEB_BRIDGE_DOWNLOAD_DIR || path.join(HOME, 'Downloads', 'web-bridge');
 
@@ -24,6 +27,9 @@ export const HEADLESS = process.env.WEB_BRIDGE_HEADLESS === '1';
 // When a check needs a click ("Verify you are human"), the window comes to the
 // front and the bridge waits this long for the user to click it.
 export const HUMAN_WAIT_MS = HEADLESS ? 0 : Math.max(0, Number(process.env.WEB_BRIDGE_HUMAN_WAIT ?? 60)) * 1000;
+// The browser closes once no agent has used it for this long, and when the
+// last agent session ends. 0 keeps it open until it is closed by hand.
+export const IDLE_CLOSE_MS = Math.max(0, Number(process.env.WEB_BRIDGE_IDLE_CLOSE ?? 120)) * 1000;
 
 // package.json is the single source of the version, so the User-Agent and the
 // MCP server version cannot drift apart again.
@@ -83,6 +89,6 @@ export const FALLBACK_PATH =
     : fallbackSetting || [...found.edge, ...found.chrome].find((p) => !CHROME_PATH || !samePath(p, CHROME_PATH)) || null;
 export const FALLBACK_PROFILE_DIR = path.join(DATA_DIR, 'fallback-profile');
 
-for (const dir of [DATA_DIR, PROFILE_DIR, PAGES_DIR, STAGING_DIR, path.dirname(LOG_FILE)]) {
+for (const dir of [DATA_DIR, PROFILE_DIR, PAGES_DIR, STAGING_DIR, ACTIVITY_DIR, path.dirname(LOG_FILE)]) {
   fs.mkdirSync(dir, { recursive: true });
 }

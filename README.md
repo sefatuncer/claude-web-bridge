@@ -9,7 +9,7 @@ I built it for academic writing in medicine and engineering: reading papers, get
 ## How it works
 
 - It tries plain HTTP first. If that is blocked, nearly empty or paywalled, it switches to the browser.
-- The browser is your installed Chrome (or Edge) with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window. It stays minimized and out of your way.
+- The browser is your installed Chrome (or Edge) with its own profile, so your everyday profile isn't touched. Every agent on the machine shares that one window. It stays minimized and out of your way, and closes by itself once no agent has used it for two minutes, or when the last agent session ends. The next call starts it again in a few seconds.
 - If that profile is stuck, held by a bridge window that hangs or takes minutes to close, the bridge starts a second browser (Edge when the main one is Chrome) with a profile of its own on the same port, so agents can go on. Logins made in the main profile are not there. `web_status` shows which browser is running.
 - Automatic bot checks take a few seconds: the window shows briefly, then hides again. When a site wants a click ("Verify you are human"), the window comes to the front and waits for you. Click once, and the agent carries on by itself. The bridge never clicks or solves these checks for you.
 - Cookie banners get the site's own "Reject all" button.
@@ -61,7 +61,7 @@ Copying `skill/web-bridge` into `~/.claude/skills/` (or `~/.codex/skills/`) is o
 
 ## First run
 
-The first time a page needs the browser, Chrome starts minimized. If you have a university login, open the window once and sign in to your library or publisher, or ask the agent to call `web_open`. Your cookies stay in the bridge profile.
+The first time a page needs the browser, Chrome starts minimized. If you have a university login, open the window once and sign in to your library or publisher, or ask the agent to call `web_open`. A window you are working in stays open for up to 15 minutes. Your cookies stay in the bridge profile, also after the browser closes.
 
 ## Tools
 
@@ -84,6 +84,7 @@ All optional, as environment variables:
 |---|---|
 | `WEB_BRIDGE_DOWNLOAD_DIR` | `~/Downloads/web-bridge` |
 | `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
+| `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes. `0` keeps the browser open. |
 | `WEB_BRIDGE_CHROME` | auto-detected Chrome or Edge |
 | `WEB_BRIDGE_FALLBACK_BROWSER` | the other installed browser (Edge when the main one is Chrome), used only when the main profile is stuck. A path picks the browser, `0` turns it off. |
 | `WEB_BRIDGE_CDP_PORT` | `9333` |
