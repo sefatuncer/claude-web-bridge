@@ -836,8 +836,9 @@ server.registerTool(
       'Create an OSF project or component, or update one: title, description, category, tags, license, files into OSF ' +
       'Storage (a file with the same name gets a new version), public or private, and a DOI for a public project. Uses ' +
       'the official API with the user\'s token; no browser. A new project starts private; public: true and doi: true ' +
-      'when the user asked for it to be public. list: true shows the account\'s projects. Next step for a ' +
-      'preregistration or a frozen record: osf_register.',
+      'when the user asked for it to be public. list: true shows the account\'s projects. OSF may have new projects ' +
+      'switched off site-wide (the result says so); then a registration goes through osf_register without project_id. ' +
+      'Next step for a preregistration or a frozen record: osf_register.',
     inputSchema: {
       project_id: z.string().optional().describe('existing project or component id (the 5 characters in osf.io/xxxxx); omit to create one'),
       parent_id: z.string().optional().describe('create the new node as a component under this project'),
@@ -859,21 +860,24 @@ server.registerTool(
 server.registerTool(
   'osf_register',
   {
-    title: 'Register an OSF project (preregistration) through its API',
+    title: 'Make an OSF registration or preregistration through its API',
     description:
-      'Freeze an OSF project as a registration with a template: "Open-Ended Registration" (default), "OSF ' +
+      'Make a frozen OSF registration, from a project or on its own, with a template: "Open-Ended Registration" (default), "OSF ' +
       'Preregistration", "Preregistration Template from AsPredicted.org", "Secondary Data Preregistration", "Qualitative ' +
       'Preregistration", "Generalized Systematic Review Registration" and others. First call with questions_only: true ' +
-      'to get the template\'s questions and response keys (no token needed), then call with project_id and responses. ' +
+      'to get the template\'s questions and response keys (no token needed), then call with responses (and project_id to ' +
+      'register a project; without it the registration keeps the given files in its own storage, which also works when OSF ' +
+      'blocks new projects). ' +
       'Without submit it saves a draft and lists the answers still missing; submit: true registers it, which is permanent: ' +
       'the files and answers are archived and cannot be edited or deleted, only withdrawn. Submit when the user asked for ' +
       'the registration (in this conversation or in their standing instructions). embargo_until keeps it private until a ' +
-      'date. A registration needs a license (from the project or the license argument).',
+      'date. A registration needs a title and a license (from the project or the arguments).',
     inputSchema: {
-      project_id: z.string().optional().describe('the OSF project to register'),
+      project_id: z.string().optional().describe('the OSF project to register; omit for a registration without a project'),
       draft_id: z.string().optional().describe('a draft registration from an earlier call'),
       template: z.string().optional().describe('registration template name or id; default "Open-Ended Registration"'),
-      responses: z.record(z.string(), z.any()).optional().describe('answers keyed by response key (from questions_only)'),
+      responses: z.record(z.string(), z.any()).optional().describe('answers keyed by response key (from questions_only); a file question takes file names'),
+      files: z.array(z.string()).max(200).optional().describe('absolute paths of files to upload into the registration\'s storage (the project\'s, or its own)'),
       title: z.string().optional(),
       description: z.string().optional(),
       license: licenseArg.describe('license for the registration if the project has none'),

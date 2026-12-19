@@ -260,7 +260,7 @@ export async function zenodoDeposit({ files = [], metadata, publish = false, dra
   if (list) {
     const deps = (await api('GET', '/deposit/depositions?size=25&sort=mostrecent')) || [];
     if (!deps.length) return 'No Zenodo deposits in this account.';
-    return ['Zenodo deposits (most recent first):', ...deps.map((d) => `- ${d.id} | ${d.submitted ? 'published' : 'DRAFT'} | ${d.title || '(no title)'}${d.doi ? ` | ${d.doi}` : ''}`)].join('\n');
+    return ['Zenodo deposits (most recent first):', ...deps.map((d) => `- ${d.id} | ${d.submitted ? 'published' : 'DRAFT'} | ${d.title || '(no title)'}${d.doi ? ` | ${d.doi}${d.submitted ? '' : ' (reserved)'}` : ''}`)].join('\n');
   }
 
   if (delete_draft) {
@@ -401,15 +401,19 @@ async function osfLicense(api, want) {
   return { id: lic.id, name: lic.attributes.name, node_license: { year: String(spec.year || new Date().getFullYear()), copyright_holders: holders } };
 }
 
-async function osfFiles(api, nodeId) {
-  return (await osfAll(api, `/nodes/${nodeId}/files/osfstorage/?page%5Bsize%5D=100`)).filter((f) => f.attributes.kind === 'file');
+// Where files live: a project ({kind: 'nodes'}) or the storage OSF gives a
+// registration made without a project ({kind: 'draft_nodes'}).
+const projectStore = (id) => ({ kind: 'nodes', id });
+
+async function osfFiles(api, store) {
+  return (await osfAll(api, `/${store.kind}/${store.id}/files/osfstorage/?page%5Bsize%5D=100`)).filter((f) => f.attributes.kind === 'file');
 }
 
-async function osfUpload(api, token, nodeId, uploads, notes) {
-  const providers = (await api('GET', `/nodes/${nodeId}/files/`)).data || [];
+async function osfUpload(api, token, where, uploads, notes) {
+  const providers = (await api('GET', `/${where.kind}/${where.id}/files/`)).data || [];
   const store = providers.find((p) => p.attributes && p.attributes.provider === 'osfstorage');
   const root = store && store.links && store.links.upload;
-  if (!root) throw new Error('OSF gave no upload address for this project\'s OSF Storage.');
+  if (!root) throw new Error('OSF gave no upload address for this OSF Storage.');
   let existing = null;
   for (const u of uploads) {
     const target = new URL(root);
@@ -418,7 +422,7 @@ async function osfUpload(api, token, nodeId, uploads, notes) {
     let r = await putFile(target.toString(), u, token);
     if (r.status === 409) {
       // The name is taken: upload a new version of that file.
-      existing = existing || (await osfFiles(api, nodeId));
+      existing = existing || (await osfFiles(api, where));
       const old = existing.find((f) => f.attributes.name === u.name);
       if (!old || !old.links || !old.links.upload) throw new Error(`OSF already has a ${u.name} that could not be updated.`);
       const again = new URL(old.links.upload);
@@ -453,7 +457,19 @@ export async function osfProject({ project_id, parent_id, title, description, ca
     if (description) attributes.description = description;
     if (tags) attributes.tags = tags;
     const where = parent_id ? `/nodes/${parent_id}/children/` : '/nodes/';
-    node = (await api('POST', where, { json: { data: { type: 'nodes', attributes } }, ok: [201] })).data;
+    try {
+      node = (await api('POST', where, { json: { data: { type: 'nodes', attributes } }, ok: [201] })).data;
+    } catch (e) {
+      if (e.status === 405 && /creation is currently disabled/i.test(e.message)) {
+        throw new Error(
+          'OSF has switched off creating new projects and components for all users (a site-wide setting, the same in the ' +
+            'web interface; existing projects can still be updated). For a registration or preregistration, call osf_register ' +
+            'without project_id: it keeps its files in the registration\'s own storage. For sharing data or code with a DOI, ' +
+            'use zenodo_deposit. Tell the user.'
+        );
+      }
+      throw e;
+    }
     notes.push(`Created ${parent_id ? `a component under ${parent_id}` : 'a private project'}.`);
   }
   const id = node.id;
@@ -482,7 +498,7 @@ export async function osfProject({ project_id, parent_id, title, description, ca
       licName = lic.name;
       notes.push(`License: ${lic.name}.`);
     }
-    if (uploads.length) await osfUpload(api, token, id, uploads, notes);
+    if (uploads.length) await osfUpload(api, token, projectStore(id), uploads, notes);
     if (makePublic === true || makePublic === false) {
       node = (await api('PATCH', `/nodes/${id}/`, { json: { data: { type: 'nodes', id, attributes: { public: makePublic } } } })).data;
       notes.push(makePublic ? 'Made the project public.' : 'Made the project private.');
@@ -498,7 +514,7 @@ export async function osfProject({ project_id, parent_id, title, description, ca
       }
       doiValue = d.attributes.value;
     }
-    const listing = await osfFiles(api, id).catch(() => []);
+    const listing = await osfFiles(api, projectStore(id)).catch(() => []);
     log('osf_project', null, { id, created: !project_id, files: uploads.length, public: node.attributes.public });
     return [
       `OSF ${node.attributes.category || 'project'}: ${node.attributes.title}`,
@@ -573,7 +589,7 @@ function pickOption(q, value) {
   throw new Error(`"${v}" is not ${starts.length ? 'a unique' : 'an'} option of ${q.key} (${q.label}). Options: ${q.options.join(' | ')}`);
 }
 
-async function buildResponses(api, nodeId, questions, responses) {
+async function buildResponses(api, store, questions, responses) {
   const byKey = new Map(questions.map((q) => [q.key, q]));
   const out = {};
   let files = null;
@@ -583,10 +599,11 @@ async function buildResponses(api, nodeId, questions, responses) {
     if (q.type === 'single-select') out[key] = pickOption(q, value);
     else if (q.type === 'multi-select') out[key] = (Array.isArray(value) ? value : [value]).map((v) => pickOption(q, v));
     else if (q.type === 'file') {
-      files = files || (await osfFiles(api, nodeId));
+      if (!store) throw new Error(`${key} asks for files; pass them in files so they are uploaded first.`);
+      files = files || (await osfFiles(api, store));
       out[key] = (Array.isArray(value) ? value : [value]).map((name) => {
         const f = files.find((x) => x.attributes.name === String(name));
-        if (!f) throw new Error(`${name} is not in the project's OSF Storage; upload it with osf_project first.`);
+        if (!f) throw new Error(`${name} is not in the registration's OSF Storage; pass it in files.`);
         return {
           file_id: f.id,
           file_name: f.attributes.name,
@@ -599,6 +616,14 @@ async function buildResponses(api, nodeId, questions, responses) {
   return out;
 }
 
+function nodeRef(rel) {
+  if (!rel) return null;
+  const href = String((rel.links && rel.links.related && (rel.links.related.href || rel.links.related)) || '');
+  const m = href.match(/\/(draft_nodes|nodes)\/([^/?]+)/);
+  if (rel.data && rel.data.id) return { kind: rel.data.type === 'draft_nodes' || (m && m[1] === 'draft_nodes') ? 'draft_nodes' : 'nodes', id: rel.data.id };
+  return m ? { kind: m[1], id: m[2] } : null;
+}
+
 function relId(rel, re) {
   if (!rel) return null;
   if (rel.data && rel.data.id) return rel.data.id;
@@ -606,7 +631,7 @@ function relId(rel, re) {
   return (String(href).match(re) || [])[1] || null;
 }
 
-export async function osfRegister({ project_id, draft_id, template = 'Open-Ended Registration', responses, title, description, license, embargo_until, submit = false, questions_only = false }) {
+export async function osfRegister({ project_id, draft_id, template = 'Open-Ended Registration', responses, files = [], title, description, license, embargo_until, submit = false, questions_only = false }) {
   const token = await userVar('OSF_TOKEN');
   // The templates are public: listing questions works without a token.
   const api = osfApi(token || undefined);
@@ -615,54 +640,59 @@ export async function osfRegister({ project_id, draft_id, template = 'Open-Ended
     return formatQuestions(schema, await schemaQuestions(api, schema.id));
   }
   if (!token) throw new Error(OSF_HELP);
-  if (!project_id && !draft_id) throw new Error('Pass project_id (the OSF project to register) or draft_id (a draft from an earlier call).');
   if (embargo_until && !/^\d{4}-\d{2}-\d{2}$/.test(embargo_until)) throw new Error('embargo_until must be a date, YYYY-MM-DD (more than 2 days and less than 4 years ahead).');
+  const uploads = checkUploads(files, { max: 200, maxBytes: 5 * 1024 ** 3 });
 
   let draft;
   let schema;
-  let nodeId = project_id;
+  let store = project_id ? projectStore(project_id) : null;
   const notes = [];
   if (draft_id) {
     draft = (await api('GET', `/draft_registrations/${draft_id}/`)).data;
     const schemaId = relId(draft.relationships && draft.relationships.registration_schema, /schemas\/registrations\/([^/?]+)/);
     schema = schemaId ? (await api('GET', `/schemas/registrations/${schemaId}/`)).data : null;
-    nodeId = nodeId || relId(draft.relationships && draft.relationships.branched_from, /nodes\/([^/?]+)/);
+    store = nodeRef(draft.relationships && draft.relationships.branched_from) || store;
     if (!schema) throw new Error('Could not read the template of this draft.');
   } else {
     schema = await findSchema(api, template);
+    if (!project_id && !title) throw new Error('A registration without a project needs a title.');
   }
   const questions = await schemaQuestions(api, schema.id);
-  const answers = await buildResponses(api, nodeId, questions, responses);
+  const typeOf = (k) => (questions.find((q) => q.key === k) || {}).type;
+  const given = responses || {};
+  const fileKeys = Object.keys(given).filter((k) => typeOf(k) === 'file');
+  const answers = await buildResponses(api, store, questions, Object.fromEntries(Object.entries(given).filter(([k]) => !fileKeys.includes(k))));
 
   if (!draft) {
     const attributes = { registration_responses: answers, acceptable_use_confirmed: true };
     if (title) attributes.title = title;
     if (description) attributes.description = description;
-    draft = (
-      await api('POST', '/draft_registrations/', {
-        json: {
-          data: {
-            type: 'draft_registrations',
-            attributes,
-            relationships: {
-              branched_from: { data: { type: 'nodes', id: nodeId } },
-              registration_schema: { data: { type: 'registration_schemas', id: schema.id } },
-            },
-          },
-        },
-        ok: [201],
-      })
-    ).data;
-    notes.push(`Created draft registration ${draft.id} from ${nodeId} with the template "${schema.attributes.name}".`);
+    const relationships = { registration_schema: { data: { type: 'registration_schemas', id: schema.id } } };
+    if (project_id) relationships.branched_from = { data: { type: 'nodes', id: project_id } };
+    draft = (await api('POST', '/draft_registrations/', { json: { data: { type: 'draft_registrations', attributes, relationships } }, ok: [201] })).data;
+    store = nodeRef(draft.relationships && draft.relationships.branched_from) || store;
+    notes.push(
+      project_id
+        ? `Created draft registration ${draft.id} from project ${project_id} with the template "${schema.attributes.name}".`
+        : `Created draft registration ${draft.id} with the template "${schema.attributes.name}", without a project; its files go into the registration's own storage.`
+    );
   }
   const keep = `The draft registration ${draft.id} is kept (${OSF_WEB}/registries/drafts/${draft.id}/); call again with draft_id: "${draft.id}".`;
+  const source = store ? (store.kind === 'nodes' ? `project ${store.id}` : `its own storage (${store.id})`) : 'no storage';
 
   try {
+    if (uploads.length) {
+      if (!store) throw new Error('OSF did not say where this registration keeps its files.');
+      await osfUpload(api, token, store, uploads, notes);
+    }
+    const fileAnswers = fileKeys.length ? await buildResponses(api, store, questions, Object.fromEntries(fileKeys.map((k) => [k, given[k]]))) : {};
     const attributes = {};
     const relationships = {};
-    if (draft_id && Object.keys(answers).length) attributes.registration_responses = answers;
-    if (draft_id && title) attributes.title = title;
-    if (draft_id && description) attributes.description = description;
+    const changed = { ...(draft_id ? answers : {}), ...fileAnswers };
+    if (Object.keys(changed).length) attributes.registration_responses = changed;
+    // OSF takes title and description only on an update, not when a draft is created.
+    if (title) attributes.title = title;
+    if (description) attributes.description = description;
     if (license) {
       const lic = await osfLicense(api, license);
       attributes.node_license = lic.node_license;
@@ -682,11 +712,11 @@ export async function osfRegister({ project_id, draft_id, template = 'Open-Ended
     if (!submit) {
       log('osf_register', null, { draft: draft.id, submitted: false });
       return [
-        `OSF draft registration ${draft.id} saved, NOT submitted. Template: ${schema.attributes.name}. Project: ${nodeId}.`,
+        `OSF draft registration ${draft.id} saved, NOT submitted. Template: ${schema.attributes.name}. Files: ${source}.`,
         `Draft page: ${OSF_WEB}/registries/drafts/${draft.id}/`,
         missing.length ? `Required answers still missing: ${missing.map((q) => `${q.key} (${q.label})`).join('; ')}` : 'All required answers are in.',
         ...notes,
-        `To submit: osf_register with draft_id: "${draft.id}" and submit: true. Submitting freezes the project's files and answers; a registration cannot be deleted or edited, only withdrawn.`,
+        `To submit: osf_register with draft_id: "${draft.id}" and submit: true. Submitting freezes the files and answers; a registration cannot be deleted or edited, only withdrawn.`,
       ].join('\n');
     }
 
@@ -708,7 +738,7 @@ export async function osfRegister({ project_id, draft_id, template = 'Open-Ended
     return [
       `OSF REGISTRATION SUBMITTED (permanent): ${a.title || title || ''}`,
       `Id: ${reg.id} | ${OSF_WEB}/${reg.id}/ | state: ${state}`,
-      `Template: ${schema.attributes.name}. Registered from project ${nodeId}; its files are archived into the registration (archiving can take a while for large files).`,
+      `Template: ${schema.attributes.name}. Files from ${source} are archived into the registration (archiving can take a while for large files).`,
       ...notes,
       'A registration cannot be deleted or edited. If it must come down, the project admins can withdraw it on OSF, which leaves a public tombstone.',
     ].join('\n');
