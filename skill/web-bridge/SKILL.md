@@ -217,7 +217,7 @@ Add `find: "\"title\"|\"doi\""` to get just titles and DOIs. The Zenodo search p
 `ask_ai(provider, question, files?, depth?, web_search?)` asks another model and waits for the answer.
 
 - `provider: "chatgpt"` runs the Codex CLI signed in with the user's ChatGPT plan. `depth: "deep"` (default) uses the highest reasoning effort (the model thinks before answering) and live web search; keep it for real questions. `depth: "fast"` still reasons, at medium effort. PDFs are turned into text first; images go along as images.
-- The ChatGPT plan (often the Free plan) has a usage allowance that resets after some hours. Long inputs, many images and high reasoning use more of it. So send only what the question needs:
+- The ChatGPT plan (often the Free plan) has a limited usage allowance that renews periodically; Codex says when. Long inputs, many images and high reasoning use more of it. So send only what the question needs:
   - `pages: "3-6"` sends the text of those PDF pages only (figures are dropped). Use it for any paper longer than a few pages.
   - Or write the relevant section to a `.md` file and attach that.
   - One or two images, not a folder of figures. One question per call, not a batch.
