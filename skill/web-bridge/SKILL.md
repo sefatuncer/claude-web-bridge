@@ -1,6 +1,6 @@
 ---
 name: web-bridge
-description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, journal_calls, web_open, web_snapshot, web_click, web_type, web_upload, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall, sign-in page - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches on publisher sites (ScienceDirect, Springer, Wiley, IEEE, ACM, Taylor & Francis, SAGE) and in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), Web of Science, JCR and Scopus after the user signs in, journal metrics (impact factor, WoS/JCR quartile, SCIE/SSCI index, CiteScore), journal author guidelines and templates (Guide for Authors, submission rules, yazım kuralları), special issues and calls for papers (özel sayı, makale çağrısı), and uploading files to a site the user signed in to (Zenodo, OSF, a submission system).
+description: Use the local web bridge (web_read, paper_info, web_download, journal_metrics, journal_guide, journal_calls, web_open, web_snapshot, web_click, web_type, web_upload, ask_ai, ai_image, web_status tools) when a page or paper cannot be fetched normally - 403, Cloudflare or other bot check, JavaScript-only page, empty result, paywall, sign-in page - and for academic work - abstracts and metadata of paywalled papers, paper PDFs including legal open-access copies, searches on publisher sites (ScienceDirect, Springer, Wiley, IEEE, ACM, Taylor & Francis, SAGE) and in legal open archives (CORE, BASE, PMC, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK theses), Web of Science, JCR and Scopus after the user signs in, journal metrics (impact factor, WoS/JCR quartile, SCIE/SSCI index, CiteScore), journal author guidelines and templates (Guide for Authors, submission rules, yazım kuralları), special issues and calls for papers (özel sayı, makale çağrısı), and uploading files to a site the user signed in to (Zenodo, OSF projects, OSF registrations and preregistrations, OSF Preprints, Figshare, a submission system). Also to ask ChatGPT or Gemini for a second opinion on a paper, a method or a draft, with files (ask_ai), and to generate or edit an image with Gemini (ai_image).
 ---
 
 # Web bridge
@@ -26,6 +26,8 @@ If the tools are not visible yet, load them first. In Claude Code they can be de
 | Web of Science, JCR, Scopus, or anything behind a sign-in | `web_open(url, wait_seconds: 300)`, see "Sign-in" |
 | A search form or an interactive site | `web_read(url, mode: "browser")`, then `web_snapshot`, `web_type`, `web_click` |
 | Upload files to a site (Zenodo, OSF, a submission system) | `web_upload(files, ref)`, see "Uploading and publishing" |
+| A second opinion from ChatGPT or Gemini, with the paper attached | `ask_ai(provider, question, files)`, see "Asking another model" |
+| An image from a prompt (sketch, slide, poster, graphical-abstract draft) | `ai_image(prompt)` |
 | The user has to log in or click something | `web_open(url)` |
 
 ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
@@ -173,7 +175,7 @@ Always name the source and the year, and never mix sources up:
 ## Uploading and publishing (Zenodo, OSF, Figshare, submission systems)
 
 1. The user signs in: `web_open(url, wait_seconds: 300)`. For a first try on Zenodo, `https://sandbox.zenodo.org` is the practice site; its DOIs are not real.
-2. Open the upload page (Zenodo: `https://zenodo.org/uploads/new`) with `web_read(url, mode: "browser")`, then `web_snapshot`.
+2. Open the upload page with `web_read(url, mode: "browser")`, then `web_snapshot`. Start pages are in the table below.
 3. `web_upload(files: [absolute paths], ref)` with the ref of the "file upload" field or of the button that opens the file dialog. Upload only the files the user named for this. Take `web_snapshot` again until the page shows the files as uploaded.
 4. Fill the form with `web_type` and `web_click`: title, authors, description, licence, resource type. Use what the user gave you; ask for what is missing, and do not invent authors, ORCIDs or licences.
 5. Save the draft, so nothing is lost if the browser closes while you wait for the answer. Then show the user what will go out: title, authors, files, licence, visibility. Publish or submit only after they say yes to that. A published Zenodo record and its DOI cannot be deleted, and a submitted manuscript is with the journal.
@@ -181,10 +183,56 @@ Always name the source and the year, and never mix sources up:
 
 Key, password and settings files are refused by `web_upload`. Never type a password; `web_type` refuses password fields.
 
+| Site | Start page (after sign-in) | What cannot be undone |
+|---|---|---|
+| Zenodo | `https://zenodo.org/uploads/new` | Publishing: the record and its DOI stay. Files can only change through a new version. |
+| OSF project | `https://osf.io/dashboard`, "Create new project"; files go to "OSF Storage" on the project's Files page | Making the project public; a DOI can be created only for a public project. |
+| OSF registration (preregistration) | `https://osf.io/registries/osf/new` (or the project's "Registrations" tab) | Submitting: a registration is a frozen, time-stamped copy. It cannot be deleted or edited; a withdrawal leaves a public notice. An embargo (up to 4 years) keeps it private until then. |
+| OSF Preprints (also PsyArXiv, SocArXiv, EdArXiv ...) | `https://osf.io/preprints/osf/submit` | Submitting to moderation; a published preprint can only be withdrawn. |
+| Figshare | `https://figshare.com/account/home` | Publishing: the item gets a DOI and stays. |
+
+### OSF registration, step by step
+
+1. Ask the user which project, which template (e.g. "OSF Preregistration", "Open-Ended Registration", "Secondary Data Preregistration") and whether to embargo.
+2. Make sure the project has the files the registration should freeze (upload them to OSF Storage first with `web_upload`).
+3. Start the registration, pick the template, and fill each page with `web_type` and `web_click`. Take `web_snapshot` after every page. Use the user's own text (hypotheses, design, sampling, analysis plan); do not write the scientific content yourself unless they ask, and then show it to them first.
+4. Leave the draft saved (OSF saves drafts as you go). Show the user the title, contributors, template answers, attached files, and public or embargo, and submit only after their yes.
+5. Report the registration URL and DOI as the page prints them. A registration may need an admin's approval within 48 hours before it is final; say so if the page shows it.
+
+### Finding records on OSF and Zenodo
+
+Their search pages are built by JavaScript; the open APIs are quicker and come back as JSON through `web_read`:
+
+| What | URL |
+|---|---|
+| OSF registrations by title | `https://api.osf.io/v2/registrations/?filter[title]=<words>&format=jsonapi` |
+| OSF public projects by title | `https://api.osf.io/v2/nodes/?filter[title]=<words>&format=jsonapi` |
+| OSF preprints | `https://api.osf.io/v2/preprints/?filter[title]=<words>&format=jsonapi` |
+| Zenodo records | `https://zenodo.org/api/records?q=<words>&size=10` |
+
+Add `find: "\"title\"|\"doi\""` to get just titles and DOIs. The Zenodo search page also reads with `web_read("https://zenodo.org/search?q=<words>")`.
+
+## Asking another model (ChatGPT, Gemini)
+
+`ask_ai(provider, question, files?, depth?, web_search?)` asks another model and waits for the answer.
+
+- `provider: "chatgpt"` runs the Codex CLI signed in with the user's ChatGPT plan. `depth: "deep"` (default) uses the highest reasoning effort and live web search. PDFs are turned into text first; images go along as images.
+- `provider: "gemini"` uses the Gemini API with the user's key. `depth: "deep"` takes the newest Pro model and falls back to Flash when the key has no Pro quota (the result says so). With `web_search` the answer is grounded in Google Search and lists its sources. PDFs and images go to the model as they are (18 MB in all).
+- The other model does not see this conversation: write the question so it stands alone (what the paper is, what you want checked, what form the answer should take).
+- Use it for a second reading: an interpretation of a result, a method or proof, a statistical choice, a reviewer comment, a translation. Asking both and comparing is often the best check.
+- The answer is an opinion, not a source. Check every fact, number and reference in it against the paper or a primary source; never cite it.
+- It sends the question and the files to OpenAI or Google. Before sending the user's own unpublished work (a manuscript, data, a review they are writing) or anything personal, tell them what goes where and get their go-ahead. Never put the user's e-mail or other personal details in a question.
+- If a provider is not set up, the result says what the user does once: `codex login` for ChatGPT; a `GEMINI_API_KEY` user variable for Gemini. Tell them; do not try another way.
+
+`ai_image(prompt, files?, aspect_ratio?)` makes an image with Gemini's image model, or edits and combines the given images, and saves it under the download folder (`ai-images`). Write the prompt like a brief: subject, layout, style, the exact words of every label, colours, aspect ratio. Look at the result with the Read tool, and ask again with a corrected prompt if labels or details are wrong; models often misspell text in images. Many journals forbid or restrict AI-generated figures in a manuscript (and some require a statement): check with `journal_guide(issn, find: "generative AI|AI-generated")` and tell the user before such an image goes into a submission.
+
+The chat pages of AI services (chatgpt.com, gemini.google.com, claude.ai and others) are never driven through the browser: their terms forbid automated use and accounts get closed for it. `web_click`, `web_type` and `web_upload` refuse there. Reading a shared conversation link with `web_read` is fine.
+
 ## Never
 
 - Pirate libraries (Sci-Hub, LibGen, Anna's Archive, Z-Library and mirrors), Google Scholar or SSRN. The bridge refuses them, so do not try to work around that.
 - A proxy, VPN or mirror to reach a pirate library or to get past a block. Someone else's login.
 - Typing credentials, solving CAPTCHAs, or downloading in bulk.
+- Typing into, clicking in or uploading to the chat page of an AI service. Use `ask_ai`.
 - Sending the user's e-mail or other personal data to any service, for example to get an API key.
 - Inventing content that was not retrieved. Say what is missing.

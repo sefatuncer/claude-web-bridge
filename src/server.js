@@ -6,8 +6,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
+// stdout carries the MCP protocol; a stray console.log from a library would
+// break it, so console output goes to stderr.
+console.log = console.info = console.debug = (...a) => console.error(...a);
+
 import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, IDLE_CLOSE_MS, INTERACTIVE_HOLD_MS, VERSION } from './config.js';
-import { normalizeTarget, prefersBrowser, blockReason, loginWall, uploadRefusal, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
+import { normalizeTarget, prefersBrowser, blockReason, loginWall, uploadRefusal, chatUiRefusal, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
 import {
@@ -20,6 +24,7 @@ import { journalMetrics } from './metrics.js';
 import { paperInfo } from './paper.js';
 import { findGuide } from './guide.js';
 import { log } from './log.js';
+import { askAI, generateImage } from './ask.js';
 
 const cache = new Map();
 
@@ -101,7 +106,7 @@ function header(entry) {
   }
   if (loginWall(finalUrl)) {
     lines.push(
-      'Sign-in page: the site wants a login (institution, publisher or Clarivate account) before it shows this. ' +
+      'Sign-in page: the site wants a login (institution, publisher, Clarivate, OSF, Zenodo or other account) before it shows this. ' +
         'Tell the user that the bridge window will come to the front for them to sign in, then call web_open with the ' +
         'url you wanted and wait_seconds: 300; it returns once they are in. Never type credentials yourself.'
     );
@@ -275,6 +280,7 @@ async function webRead({ url, mode = 'auto', extract, offset = 0, max_chars, fin
   if (!url) {
     const p = currentPage();
     if (!p || isIdleUrl(p.url())) throw new Error('No page is open in the bridge tab. Pass a url.');
+    if (p.url().startsWith('chrome-error:')) throw new Error('The bridge tab shows Chrome\'s error page: the last address gave an error and no page. Pass a url.');
     const finalUrl = p.url();
     assertAllowed(finalUrl);
     const ex = extractPage(await p.content(), finalUrl, extract);
@@ -433,9 +439,15 @@ async function afterAction(p) {
   }
 }
 
+function assertNotChat(p) {
+  const refusal = chatUiRefusal(p.url());
+  if (refusal) throw new Error(refusal);
+}
+
 async function webClick({ ref }) {
   const p = currentPage();
   if (!p) throw new Error('No bridge tab is open.');
+  assertNotChat(p);
   const loc = refLocator(p, ref);
   if ((await loc.count()) === 0) throw new Error(`No element with ref ${ref}. Call web_snapshot again; refs change after navigation.`);
   await loc.evaluate((el) => el.closest('a') && el.closest('a').removeAttribute('target')).catch(() => {});
@@ -457,6 +469,7 @@ async function webUpload({ files, ref }) {
   const p = currentPage();
   if (!p || isIdleUrl(p.url())) throw new Error('No page is open in the bridge tab. Open the upload page first (web_read with mode="browser", or web_open).');
   assertAllowed(p.url());
+  assertNotChat(p);
   if (loginWall(p.url())) throw new Error('The tab shows a sign-in page. Call web_open so the user can sign in, then open the upload page.');
   const list = (Array.isArray(files) ? files : [files]).map((f) => String(f || '').trim()).filter(Boolean);
   if (!list.length) throw new Error('No files given.');
@@ -504,6 +517,7 @@ async function webUpload({ files, ref }) {
 async function webType({ ref, text: value, submit = false }) {
   const p = currentPage();
   if (!p) throw new Error('No bridge tab is open.');
+  assertNotChat(p);
   const loc = refLocator(p, ref);
   if ((await loc.count()) === 0) throw new Error(`No element with ref ${ref}. Call web_snapshot again.`);
   const kind = await loc.evaluate((el) => `${el.tagName.toLowerCase()}:${el.type || ''}`);
@@ -699,6 +713,68 @@ server.registerTool(
     annotations: { readOnlyHint: false, openWorldHint: true },
   },
   wrap('web_upload', webUpload, { holdMs: INTERACTIVE_HOLD_MS })
+);
+
+// ask_ai and ai_image do not use the browser: no tab lock, no browser hold.
+function plain(tool, fn) {
+  return async (args) => {
+    try {
+      return text(await fn(args || {}));
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      log(tool, null, { error: msg.slice(0, 200) });
+      return { content: [{ type: 'text', text: `Error: ${msg}` }], isError: true };
+    }
+  };
+}
+
+server.registerTool(
+  'ask_ai',
+  {
+    title: 'Ask ChatGPT or Gemini for a second opinion',
+    description:
+      'Ask another AI model a question, optionally with files (a paper PDF, figures, a draft, data), and wait for its answer. ' +
+      'provider "chatgpt" goes through the Codex CLI signed in with the user\'s ChatGPT plan (depth "deep" = highest reasoning ' +
+      'effort, live web search); provider "gemini" goes through the Gemini API with the user\'s key (depth "deep" = newest Pro ' +
+      'model, falling back to Flash when the key has no Pro quota; Google Search grounding with cited sources). Use it when a ' +
+      'second reading helps: checking an interpretation of a paper, a method, a proof, a statistic, a reviewer comment. The ' +
+      'answer is an opinion, not a source: verify facts and references before using them. Sends the question and files to ' +
+      'OpenAI or Google: before sending the user\'s own unpublished work or personal data, get their go-ahead. Never put the ' +
+      'user\'s e-mail or other personal details in the question. Deep answers can take several minutes.',
+    inputSchema: {
+      provider: z.enum(['chatgpt', 'gemini']).describe('chatgpt (Codex CLI, ChatGPT plan) or gemini (Gemini API)'),
+      question: z.string().describe('the question, self-contained: the other model does not see this conversation'),
+      files: z.array(z.string()).max(10).optional().describe('absolute paths: PDF, images, text files (.txt .md .tex .bib .csv, code)'),
+      depth: z.enum(['deep', 'fast']).optional().describe('deep (default): strongest model and reasoning, slower; fast: quick answer'),
+      web_search: z.boolean().optional().describe('let the model search the web (default true)'),
+      model: z.string().optional().describe('a specific model name; default: chosen by depth'),
+      timeout_seconds: z.number().int().optional().describe('default 1200 for deep, 300 for fast; max 1800'),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  plain('ask_ai', askAI)
+);
+
+server.registerTool(
+  'ai_image',
+  {
+    title: 'Generate or edit an image with Gemini',
+    description:
+      'Generate an image from a prompt with Google Gemini\'s image model, or edit and combine given images, through the Gemini ' +
+      'API with the user\'s key. Saves the image(s) under the download folder (ai-images) and returns the paths; look at the ' +
+      'result with the Read tool. Write a precise prompt: subject, composition, style, labels and their exact wording, colours, ' +
+      'aspect ratio. Useful for diagrams to sketch an idea, slides, posters and graphical-abstract drafts. Many journals ' +
+      'forbid or restrict AI-generated figures in manuscripts; check the journal guide before using one there.',
+    inputSchema: {
+      prompt: z.string().describe('what to draw, or what to change in the given images'),
+      files: z.array(z.string()).max(6).optional().describe('absolute paths of reference images to edit or combine'),
+      depth: z.enum(['deep', 'fast']).optional().describe('deep (default): the Pro image model when the key has it; fast: the Flash image model'),
+      aspect_ratio: z.enum(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']).optional(),
+      filename: z.string().optional().describe('base file name; default from the time and the prompt'),
+    },
+    annotations: { readOnlyHint: false, openWorldHint: true },
+  },
+  plain('ai_image', generateImage)
 );
 
 server.registerTool(

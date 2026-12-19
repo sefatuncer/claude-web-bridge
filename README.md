@@ -91,6 +91,8 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 | `web_open` | Brings the window to the front so you can log in or click a check. With `wait_seconds` it returns as soon as you are through. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR, Web of Science or Scopus once you are signed in. |
 | `web_upload` | Puts local files into a page's upload field (Zenodo, OSF, a submission system). Key and credential files are refused. |
+| `ask_ai` | Asks ChatGPT (through the Codex CLI and your ChatGPT plan, highest reasoning, live web search) or Gemini (through the Gemini API and your key, newest Pro model, Google Search with sources) a question, with a paper PDF, figures or a draft attached, and waits for the answer. |
+| `ai_image` | Generates or edits an image with Gemini's image model and saves it to disk. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
 
 ## Settings
@@ -102,6 +104,8 @@ All optional, as environment variables:
 | `WEB_BRIDGE_DOWNLOAD_DIR` | `~/Downloads/web-bridge` |
 | `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
 | `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes, and so does a page the agent is filling in or uploading to. `0` keeps the browser open. |
+| `GEMINI_API_KEY` | none. Your Gemini API key (https://aistudio.google.com/apikey), for `ask_ai` and `ai_image`. On Windows a user environment variable is enough. |
+| `WEB_BRIDGE_CODEX` | auto-detected npm install of the Codex CLI. A path to `codex.js` or the `codex` program. |
 | `WEB_BRIDGE_CHROME` | auto-detected Chrome or Edge |
 | `WEB_BRIDGE_FALLBACK_BROWSER` | the other installed browser (Edge when the main one is Chrome), used only when the main profile is stuck. A path picks the browser, `0` turns it off. |
 | `WEB_BRIDGE_CDP_PORT` | `9333` |
@@ -121,13 +125,15 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 - The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. The bridge closes the browser two minutes after the agents are done, so the port is not left open.
 - So that a university login survives that automatic close, session cookies are given a 7-day expiry in the bridge profile's own cookie store. The site can still end the session on its side.
 - The agent never types a password and never clicks a bot check. It uploads only files you name, and asks before a final Publish or Submit.
+- ChatGPT and Gemini are reached only through their official routes (Codex CLI, Gemini API). The bridge does not type into or click on the chat pages of AI services: their terms forbid automated use, and accounts get closed for it. Questions and files you send that way go to OpenAI or Google.
+- The Gemini key is read from `GEMINI_API_KEY`, sent only in a request header and never logged.
 - The log (`bridge.log`, at most two 1 MB files) keeps only site and path, never query strings, cookies or page text. Saved pages are deleted after a week.
 
 ## Türkçe kısaca
 
 Claude Code, Codex ve Gemini gibi ajanların açamadığı sayfaları bilgisayarınızdaki ayrı bir Chrome penceresinden açan küçük bir MCP sunucusu. Bunlar 403 dönen siteler, Cloudflare doğrulamaları, JavaScript ile dolan sayfalar ve kurum aboneliği gereken makaleler olabilir.
 
-Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, OpenAIRE üzerinden kurumsal depolar, DOAJ dergileri) o indirilir. Açık kopya yoksa skill ajanı yasal arşivlere yönlendirir: CORE, BASE, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK Tez Merkezi. Dergilerin yazar kılavuzlarını, özel sayı ve makale çağrılarını, Web of Science indeksini ve JCR çeyreğini de bulup okur.
+Abonelik gerekmez. Kapalı makalelerin özeti ve künyesi yine gelir; yasal açık kopyası varsa (arXiv, PMC, Europe PMC, OpenAIRE üzerinden kurumsal depolar, DOAJ dergileri) o indirilir. Açık kopya yoksa skill ajanı yasal arşivlere yönlendirir: CORE, BASE, CyberLeninka, J-STAGE, SciELO, DergiPark, YÖK Tez Merkezi. Dergilerin yazar kılavuzlarını, özel sayı ve makale çağrılarını, Web of Science indeksini ve JCR çeyreğini de bulup okur. Bir makale hakkında ChatGPT'ye (Codex CLI ve ChatGPT aboneliğinizle) ya da Gemini'ye (kendi API anahtarınızla) dosya ekleyerek soru sorabilir, Gemini ile görsel üretebilir. Sohbet sayfaları tarayıcıdan sürülmez, çünkü bu hizmetlerin kullanım koşullarına aykırıdır.
 
 Web of Science, JCR, Scopus ya da bir yayıncı giriş istediğinde pencere bir kez öne gelir; girişi siz yaparsınız, ajan giriş biter bitmez devam eder. Giriş yaptığınız siteye (Zenodo, OSF, dergi gönderim sistemi) ajan dosya yükleyebilir ve formu doldurabilir; son "Yayımla" ya da "Gönder" adımından önce size sorar. Tarayıcı son çağrıdan iki dakika sonra (form doldurma ya da yüklemeden sonra ve pencere önünüzdeyken 15 dakika) ve son ajan oturumu bitince kendiliğinden kapanır; girişleriniz profilde kalır.
 

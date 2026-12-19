@@ -64,11 +64,16 @@ const BROWSER_FIRST = [
   'mdpi.com', 'frontiersin.org', 'researchgate.net', 'dergipark.org.tr', 'proquest.com', 'ebsco.com',
   'webofscience.com', 'clarivate.com', 'wos-journal.info', 'scopus.com', 'scimagojr.com', 'worldscientific.com',
   'inderscience.com', 'igi-global.com', 'informs.org', 'aeaweb.org', 'usenix.org',
+  // Research repositories: pages built by JavaScript, and the upload forms need the user's session.
+  'osf.io', 'zenodo.org', 'figshare.com',
 ];
 
 export function prefersBrowser(url) {
   try {
-    const host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    // Their APIs (api.osf.io, zenodo.org/api, api.figshare.com) answer plain HTTP with JSON.
+    if (/^api\./.test(host) || /^\/api\//.test(u.pathname)) return false;
     if (/(^|\.)(ezproxy|proxy|openathens|shibboleth)[\w-]*\./.test(host)) return true;
     return BROWSER_FIRST.some((d) => host === d || host.endsWith('.' + d));
   } catch {
@@ -93,6 +98,25 @@ export function loginWall(url) {
 
 export function isPublisherHost(url) {
   return prefersBrowser(url);
+}
+
+// ---------------------------------------------------------------------------
+// Chat pages of AI services. Their terms forbid automated use, and accounts are
+// closed for it, so the bridge does not click, type or upload there. Reading a
+// shared conversation link is reading a page and stays allowed. ask_ai reaches
+// ChatGPT and Gemini through their official routes instead.
+// ---------------------------------------------------------------------------
+
+const CHAT_UI = ['chatgpt.com', 'chat.openai.com', 'gemini.google.com', 'aistudio.google.com', 'claude.ai', 'copilot.microsoft.com', 'perplexity.ai', 'chat.deepseek.com', 'grok.com', 'chat.mistral.ai'];
+
+export function chatUiRefusal(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (!CHAT_UI.some((d) => host === d || host.endsWith('.' + d))) return null;
+    return `${host} is the chat page of an AI service. Its terms forbid automated use and can get the user's account closed, so the bridge does not click, type or upload there. Use ask_ai (provider "chatgpt" or "gemini"), which goes through the official CLI or API.`;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -39,6 +39,9 @@ export function callCandidates(finalUrl) {
   if (h === 'link.springer.com' && (m = p.match(/^\/journal\/(\d+)/))) return [`https://link.springer.com/journal/${m[1]}/collections?filter=Open`];
   if (h === 'mdpi.com' && (m = p.match(/^\/journal\/([^/]+)/))) return [`https://www.mdpi.com/journal/${m[1]}/special_issues`];
   if (h === 'frontiersin.org' && (m = p.match(/^\/journals\/([^/]+)/))) return [`https://www.frontiersin.org/journals/${m[1]}/research-topics`];
+  if (/(^|\.)onlinelibrary\.wiley\.com$/.test(h) && (m = p.match(/\/journal\/(\d{7}[\dX])/i))) {
+    return [`https://${u.hostname}/page/journal/${m[1]}/homepage/call-for-papers`];
+  }
   return [];
 }
 

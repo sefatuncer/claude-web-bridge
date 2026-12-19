@@ -251,8 +251,11 @@ export async function getWindowState(p) {
 // Windows does not let a background program take the foreground: the restored
 // window would only blink in the taskbar. This asks Windows directly, joined
 // to the input queue of the window that is in front now, which is the
-// documented way to hand the foreground over. Other systems bring the window
-// to the front on the calls above.
+// documented way to hand the foreground over. While the user is typing in
+// another program Windows may still keep the keyboard focus there; then the
+// window is at least raised above the others (topmost for a moment) and its
+// taskbar button flashes, so the user sees it without the focus being taken.
+// Other systems bring the window to the front on the calls above.
 const FRONT_PS = `
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -265,12 +268,22 @@ public class BridgeFront {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool f);
-  public static void Front(IntPtr h) {
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+  [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO f);
+  public static string Front(IntPtr h) {
     uint x; uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out x); uint me = GetCurrentThreadId();
     AttachThreadInput(me, fg, true);
     if (IsIconic(h)) ShowWindow(h, 9);
     BringWindowToTop(h); SetForegroundWindow(h);
     AttachThreadInput(me, fg, false);
+    if (GetForegroundWindow() == h) return "foreground";
+    // SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW (0x43), then the same with SWP_NOACTIVATE (0x53)
+    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x43);
+    SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x53);
+    var f = new FLASHWINFO(); f.cbSize = (uint)Marshal.SizeOf(f); f.hwnd = h; f.dwFlags = 3 | 12; f.uCount = 0; f.dwTimeout = 0;
+    FlashWindowEx(ref f);
+    return "raised";
   }
 }
 '@
@@ -291,9 +304,13 @@ async function osForeground() {
   }
   if (!pid) return;
   const script = Buffer.from(FRONT_PS.replace('PID_HERE', String(Number(pid))), 'utf16le').toString('base64');
-  await new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { timeout: 8000, windowsHide: true }, () => resolve());
+  const how = await new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { timeout: 8000, windowsHide: true }, (err, out) =>
+      resolve(String(out || '').trim() || (err ? 'failed' : 'none'))
+    );
   });
+  log('window_front', null, { how });
+  return how;
 }
 
 // Shows the bridge window and puts it in front of the other windows.
@@ -649,10 +666,27 @@ async function httpRedirectTarget(url) {
 // the browser, then open the https end of the chain, or the https form of
 // the http address it ends on.
 const TRANSIENT_RE = /ERR_(CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED|HTTP2_PROTOCOL_ERROR|QUIC_PROTOCOL_ERROR|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED)/;
+// Chrome does not load an error answer with no body (a bare 403, 404, 429 or
+// 500) and throws ERR_HTTP_RESPONSE_CODE_FAILURE instead. Ask again with the
+// browser's cookies to learn the status, so the caller can say what it means;
+// the tab shows Chrome's own error page.
+async function statusOnly(p, url) {
+  const r = await p.context().request.get(url, { timeout: 20000, failOnStatusCode: false }).catch(() => null);
+  if (!r) return null;
+  const status = r.status();
+  await r.dispose().catch(() => {});
+  return { status: () => status };
+}
+
 async function goto(p, url) {
   try {
     return await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
   } catch (e) {
+    if (/ERR_HTTP_RESPONSE_CODE_FAILURE/.test(String(e.message))) {
+      const r = await statusOnly(p, url);
+      if (r) return r;
+      throw e;
+    }
     // A dropped connection often works on the second try.
     if (TRANSIENT_RE.test(String(e.message))) {
       await sleep(2500);
@@ -743,7 +777,9 @@ export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = 
     await settle(p, { maxMs: 6000 });
     await dismissConsent(p).catch(() => null);
   }
-  const finalUrl = p.url();
+  // Chrome's own error page (an error answer with no body) stands for the
+  // address that was asked for.
+  const finalUrl = p.url().startsWith('chrome-error:') ? url : p.url();
   const reason = blockReason(finalUrl);
   if (reason && finalUrl !== 'about:blank') {
     await p.goto('about:blank').catch(() => {});
