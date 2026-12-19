@@ -54,16 +54,33 @@ export function checkFiles(files) {
   return { files: out, total };
 }
 
-// Text of a PDF (for Codex, which reads text and images, not PDFs). pdf.js is
-// loaded only when needed.
-export async function pdfText(file, maxPages = 400) {
+// "1-5, 9" -> [1,2,3,4,5,9]. Null when no selection is given.
+export function parsePages(spec) {
+  if (spec == null || String(spec).trim() === '') return null;
+  const out = new Set();
+  for (const part of String(spec).split(/[,;\s]+/).filter(Boolean)) {
+    const m = part.match(/^(\d+)(?:-(\d+))?$/);
+    if (!m) throw new Error(`pages: "${part}" is not a page or a range like 3-7`);
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a;
+    if (a < 1 || b < a || b - a > 2000) throw new Error(`pages: bad range ${part}`);
+    for (let i = a; i <= b; i++) out.add(i);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
+// Text of a PDF (for Codex, which reads text and images, not PDFs), or of the
+// selected pages. pdf.js is loaded only when needed.
+export async function pdfText(file, { maxPages = 400, pages = null } = {}) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const data = new Uint8Array(fs.readFileSync(file));
   const task = pdfjs.getDocument({ data, verbosity: 0, isEvalSupported: false, disableFontFace: true, useSystemFonts: false });
   const doc = await task.promise;
-  const pages = [];
+  const texts = [];
   try {
-    for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
+    const wanted = pages ? pages.filter((i) => i <= doc.numPages) : [...Array(Math.min(doc.numPages, maxPages)).keys()].map((i) => i + 1);
+    if (pages && !wanted.length) throw new Error(`${path.basename(file)} has ${doc.numPages} pages; none of the requested pages exist.`);
+    for (const i of wanted) {
       const page = await doc.getPage(i);
       const tc = await page.getTextContent();
       let line = '';
@@ -76,13 +93,13 @@ export async function pdfText(file, maxPages = 400) {
         }
       }
       if (line) lines.push(line);
-      pages.push(`--- page ${i} ---\n${lines.join('\n')}`);
+      texts.push(`--- page ${i} ---\n${lines.join('\n')}`);
       page.cleanup();
     }
   } finally {
     await Promise.resolve(task.destroy()).catch(() => {});
   }
-  return { text: pages.join('\n\n'), pages: doc.numPages };
+  return { text: texts.join('\n\n'), pages: doc.numPages, sent: texts.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -145,7 +162,11 @@ async function geminiModels(key) {
 // Newest model of a kind: "pro", "flash" or "image" (image output; "pro" or
 // "flash" image models, preferring pro when proImage is set). A stable model
 // wins over a preview of the same version.
-export function pickGemini(list, kind, { proImage = true } = {}) {
+export function pickGemini(list, kind, opts) {
+  return rankGemini(list, kind, opts)[0] || null;
+}
+
+export function rankGemini(list, kind, { proImage = true } = {}) {
   const re =
     kind === 'image'
       ? /^gemini-(\d+(?:\.\d+)?)-(pro|flash)-image(-preview)?(-[\d-]+)?$/
@@ -154,7 +175,6 @@ export function pickGemini(list, kind, { proImage = true } = {}) {
     .map((n) => ({ n, m: n.match(re) }))
     .filter((x) => x.m)
     .map((x) => ({ n: x.n, v: Number(x.m[1]), pro: x.m[2] === 'pro', preview: Boolean(x.m[3]), dated: Boolean(x.m[4]) }));
-  if (!c.length) return null;
   c.sort(
     (a, b) =>
       (kind === 'image' ? (proImage ? b.pro - a.pro : a.pro - b.pro) : 0) ||
@@ -163,13 +183,15 @@ export function pickGemini(list, kind, { proImage = true } = {}) {
       a.dated - b.dated ||
       a.n.length - b.n.length
   );
-  return c[0].n;
+  return c.map((x) => x.n);
 }
 
 function geminiParts(files) {
   const parts = [];
   for (const f of files) {
-    if (f.kind === 'text') {
+    if (f.extracted) {
+      parts.push({ text: `File ${f.name}, pages ${f.extracted.range} of ${f.extracted.pages} (text only):\n\n${f.extracted.text}` });
+    } else if (f.kind === 'text') {
       parts.push({ text: `File ${f.name}:\n\n${fs.readFileSync(f.file, 'utf8')}` });
     } else {
       parts.push({ inlineData: { mimeType: f.mime, data: fs.readFileSync(f.file).toString('base64') } });
@@ -195,13 +217,17 @@ async function generate(key, attempts, makeBody, timeoutMs) {
       notes.push(`${model}${search ? ' with Google Search' : ''}: no quota on this key (HTTP ${r.status})`);
       continue;
     }
+    if (r.status === 503 || r.status === 500) {
+      notes.push(`${model}: busy at Google (HTTP ${r.status})`);
+      continue;
+    }
     if (r.status === 404 || (r.status === 400 && search && /search|tool/i.test(r.message))) {
       notes.push(`${model}${search ? ' with Google Search' : ''}: not available (HTTP ${r.status})`);
       continue;
     }
     throw new Error(`Gemini answered HTTP ${r.status}: ${r.message}`);
   }
-  throw new Error(`No Gemini model could answer. ${notes.join('; ')}. A paid key or a later try may help; do not retry in a loop.`);
+  throw new Error(`No Gemini model could answer. ${notes.join('; ')}. A later try (busy) or a paid key (no quota) may help; do not retry in a loop.`);
 }
 
 function candidateOf(json) {
@@ -224,6 +250,13 @@ async function askGemini({ question, files, depth, webSearch, model, timeoutMs }
   const makeBody = (search) => ({ contents: [{ role: 'user', parts }], ...(search ? { tools: [{ google_search: {} }] } : {}) });
   const attempts = [[first, webSearch], [first, false]];
   if (!model) attempts.push([flash, webSearch], [flash, false]);
+  // Google answers 503 when a model is overloaded; an older Flash or the other
+  // model often is not.
+  if (!model) {
+    const older = rankGemini(list, 'flash').find((n) => n !== flash && !/preview/.test(n));
+    attempts.push([older, false]);
+    if (depth === 'fast') attempts.push([pro, false]);
+  }
   const res = await generate(key, attempts, makeBody, timeoutMs);
   const cand = candidateOf(res.json);
   const answer = ((cand.content && cand.content.parts) || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
@@ -313,7 +346,11 @@ function codexEntry() {
   return null;
 }
 
-function runCodex(args, { input = null, timeoutMs, cwd }) {
+// doneFile: Codex writes its last message there at the very end. Once it is
+// there and stays the same, the answer is complete; a Codex process that then
+// does not exit (seen once: it sat for almost an hour after answering) is ended
+// after a short grace period instead of running into the timeout.
+function runCodex(args, { input = null, timeoutMs, cwd, doneFile = null, graceMs = 20000 }) {
   const entry = codexEntry();
   if (!entry) throw new Error('The Codex CLI is not installed (npm install -g @openai/codex), so ChatGPT cannot be asked.');
   const viaNode = /\.(c|m)?js$/i.test(entry);
@@ -322,21 +359,44 @@ function runCodex(args, { input = null, timeoutMs, cwd }) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let endedAfterAnswer = false;
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killTree = () => {
       if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
       else child.kill('SIGKILL');
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
     }, timeoutMs);
-    child.on('error', (e) => {
+    let seen = null;
+    let since = 0;
+    const watch = doneFile
+      ? setInterval(() => {
+          let size = 0;
+          try {
+            size = fs.statSync(doneFile).size;
+          } catch {
+            return;
+          }
+          if (!size) return;
+          if (size !== seen) {
+            seen = size;
+            since = Date.now();
+          } else if (Date.now() - since > graceMs) {
+            endedAfterAnswer = true;
+            killTree();
+          }
+        }, 2000)
+      : null;
+    const finish = (res) => {
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: stderr + String(e.message), timedOut });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
+      if (watch) clearInterval(watch);
+      resolve({ ...res, timedOut: timedOut && !endedAfterAnswer, endedAfterAnswer });
+    };
+    child.on('error', (e) => finish({ code: -1, stdout, stderr: stderr + String(e.message) }));
+    child.on('close', (code) => finish({ code: endedAfterAnswer ? 0 : code, stdout, stderr }));
     child.stdin.on('error', () => {});
     if (input != null) child.stdin.end(input);
     else child.stdin.end();
@@ -357,22 +417,29 @@ async function codexReady() {
 
 const SAFE_MODEL = /^[\w.:-]{1,80}$/;
 
+// What Codex prints when the ChatGPT plan's allowance is used up.
+const CODEX_LIMIT = /usage limit|rate.?limit|too many requests|\b429\b|quota|allowance/i;
+
 async function askChatGPT({ question, files, depth, webSearch, model, timeoutMs }) {
   await codexReady();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'web-bridge-ask-'));
   try {
     const lines = [];
     const images = [];
+    let chars = 0;
     for (const f of files) {
       if (f.kind === 'image') {
         images.push(f.file);
         lines.push(`- ${f.name}: attached as an image`);
       } else if (f.kind === 'pdf') {
-        const { text, pages } = await pdfText(f.file);
+        const x = f.extracted || (await pdfText(f.file));
         const txt = path.join(work, `${path.parse(f.name).name}.txt`);
-        fs.writeFileSync(txt, text, 'utf8');
-        lines.push(`- ${f.name}: PDF, ${pages} pages; its text is in ${txt}${text.replace(/[-\s\d]|page/g, '').length < 200 ? ' (almost no text: probably a scan)' : ''}`);
+        fs.writeFileSync(txt, x.text, 'utf8');
+        chars += x.text.length;
+        const which = f.extracted ? `pages ${f.extracted.range} of ${x.pages}` : `${x.pages} pages`;
+        lines.push(`- ${f.name}: PDF, ${which}; its text is in ${txt}${x.text.replace(/[-\s\d]|page/g, '').length < 200 ? ' (almost no text: probably a scan)' : ''}`);
       } else {
+        chars += f.size;
         lines.push(`- ${f.name}: ${f.file}`);
       }
     }
@@ -381,9 +448,14 @@ async function askChatGPT({ question, files, depth, webSearch, model, timeoutMs 
       (lines.length ? `\n\nFiles to use (read them from disk; read-only):\n${lines.join('\n')}\n` : '') +
       '\n\nAnswer the question directly. Do not change any file.';
     const outFile = path.join(work, 'answer.md');
-    const effort = depth === 'fast' ? 'low' : 'xhigh';
+    // The thinking models do better with more reasoning: deep = the highest
+    // level the plan offers, fast = medium (still thinks, uses less allowance).
+    const effort = depth === 'fast' ? 'medium' : 'xhigh';
     const build = (eff) => [
       'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-C', work,
+      // A one-off question needs no MCP servers: no second bridge process, no
+      // chance of the answer calling ask_ai again.
+      '-c', 'mcp_servers={}',
       '-c', `model_reasoning_effort="${eff}"`,
       ...(webSearch ? ['-c', 'web_search="live"'] : []),
       ...(model ? ['-m', model] : []),
@@ -392,19 +464,27 @@ async function askChatGPT({ question, files, depth, webSearch, model, timeoutMs 
       '-',
     ];
     let used = effort;
-    let r = await runCodex(build(effort), { input: prompt, timeoutMs, cwd: work });
+    const opts = { input: prompt, timeoutMs, cwd: work, doneFile: outFile };
+    let r = await runCodex(build(effort), opts);
     // A model without the highest effort level: once more one level lower.
-    if (r.code !== 0 && !r.timedOut && effort === 'xhigh' && /reasoning|effort/i.test(r.stderr)) {
+    if (r.code !== 0 && !r.timedOut && effort === 'xhigh' && /reasoning|effort/i.test(r.stderr) && !CODEX_LIMIT.test(r.stderr)) {
       used = 'high';
-      r = await runCodex(build('high'), { input: prompt, timeoutMs, cwd: work });
+      r = await runCodex(build('high'), opts);
     }
-    if (r.timedOut) throw new Error(`ChatGPT (Codex) did not finish within ${Math.round(timeoutMs / 1000)}s. Ask a narrower question or use depth: "fast".`);
     const answer = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8').trim() : '';
-    if (r.code !== 0 || !answer) {
+    if (r.timedOut && !answer) throw new Error(`ChatGPT (Codex) did not finish within ${Math.round(timeoutMs / 1000)}s. Ask a narrower question, send fewer pages, or use depth: "fast".`);
+    if (!answer) {
       const tail = r.stderr.split('\n').map((l) => l.trim()).filter(Boolean).slice(-6).join(' | ');
       if (/not logged in|login|unauthori[sz]ed|401/i.test(tail)) {
         codexSignedIn = false;
         throw new Error(CODEX_SETUP);
+      }
+      if (CODEX_LIMIT.test(tail)) {
+        throw new Error(
+          `The ChatGPT plan's Codex allowance is used up for now. Codex said: ${tail.slice(0, 400)} ` +
+            'Do not retry in a loop. Tell the user when it resets (as quoted), or ask Gemini instead. ' +
+            'Next time send less: the pages that matter (pages), an excerpt as a .md file, fewer images.'
+        );
       }
       throw new Error(`Codex ended with code ${r.code}${tail ? `: ${tail.slice(0, 600)}` : ''}`);
     }
@@ -413,7 +493,10 @@ async function askChatGPT({ question, files, depth, webSearch, model, timeoutMs 
       provider: 'ChatGPT (OpenAI, through the Codex CLI)',
       model: model || (m ? m[1] : 'the Codex default'),
       settings: `reasoning ${used}, web search ${webSearch ? 'live' : 'off'}`,
-      notes: [],
+      notes: [
+        ...(chars || images.length ? [`sent ${Math.round(chars / 1000)}k characters of text${images.length ? ` and ${images.length} image(s)` : ''}`] : []),
+        ...(chars > 250000 ? ['a large input uses much of the ChatGPT plan\'s allowance; next time pass only the pages that matter'] : []),
+      ],
       answer,
       sources: [],
       tokens: null,
@@ -425,11 +508,20 @@ async function askChatGPT({ question, files, depth, webSearch, model, timeoutMs 
 
 // ---------------------------------------------------------------------------
 
-export async function askAI({ provider, question, files = [], depth = 'deep', web_search = true, model, timeout_seconds }) {
+export async function askAI({ provider, question, files = [], pages, depth = 'deep', web_search = true, model, timeout_seconds }) {
   if (!question || !String(question).trim()) throw new Error('Empty question.');
   if (model && !SAFE_MODEL.test(model)) throw new Error(`Not a model name: ${model}`);
   const { files: checked, total } = checkFiles(files);
-  if (provider === 'gemini' && total > MAX_INLINE_BYTES) {
+  // Only the pages that matter: less to read, less of the plan's allowance.
+  const wanted = parsePages(pages);
+  if (wanted) {
+    if (!checked.some((f) => f.kind === 'pdf')) throw new Error('pages applies to PDF files; none was given.');
+    for (const f of checked.filter((x) => x.kind === 'pdf')) {
+      const x = await pdfText(f.file, { pages: wanted });
+      f.extracted = { ...x, range: String(pages).replace(/\s+/g, '') };
+    }
+  }
+  if (provider === 'gemini' && !wanted && total > MAX_INLINE_BYTES) {
     throw new Error(`The files are ${Math.round(total / 1048576)} MB together; Gemini takes up to 18 MB per question. Send fewer or smaller files.`);
   }
   const deep = depth !== 'fast';

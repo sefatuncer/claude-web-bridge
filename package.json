@@ -1,6 +1,6 @@
 {
   "name": "claude-web-bridge",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Local MCP server that lets AI agents read pages and download papers through your own browser session",
   "type": "module",
   "private": true,
@@ -10,7 +10,8 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "call": "node scripts/call.mjs"
+    "call": "node scripts/call.mjs",
+    "update": "node scripts/update.mjs"
   },
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"

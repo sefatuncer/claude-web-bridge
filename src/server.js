@@ -735,7 +735,7 @@ server.registerTool(
     description:
       'Ask another AI model a question, optionally with files (a paper PDF, figures, a draft, data), and wait for its answer. ' +
       'provider "chatgpt" goes through the Codex CLI signed in with the user\'s ChatGPT plan (depth "deep" = highest reasoning ' +
-      'effort, live web search); provider "gemini" goes through the Gemini API with the user\'s key (depth "deep" = newest Pro ' +
+      'effort, live web search; the plan\'s allowance is limited, so send only the pages that matter); provider "gemini" goes through the Gemini API with the user\'s key (depth "deep" = newest Pro ' +
       'model, falling back to Flash when the key has no Pro quota; Google Search grounding with cited sources). Use it when a ' +
       'second reading helps: checking an interpretation of a paper, a method, a proof, a statistic, a reviewer comment. The ' +
       'answer is an opinion, not a source: verify facts and references before using them. Sends the question and files to ' +
@@ -745,7 +745,8 @@ server.registerTool(
       provider: z.enum(['chatgpt', 'gemini']).describe('chatgpt (Codex CLI, ChatGPT plan) or gemini (Gemini API)'),
       question: z.string().describe('the question, self-contained: the other model does not see this conversation'),
       files: z.array(z.string()).max(10).optional().describe('absolute paths: PDF, images, text files (.txt .md .tex .bib .csv, code)'),
-      depth: z.enum(['deep', 'fast']).optional().describe('deep (default): strongest model and reasoning, slower; fast: quick answer'),
+      pages: z.string().optional().describe('PDF pages to send, e.g. "1-4,9": only their text goes (figures are dropped). Saves the plan\'s allowance; use it for long papers'),
+      depth: z.enum(['deep', 'fast']).optional().describe('deep (default): strongest model, highest reasoning (thinking), slower; fast: medium reasoning'),
       web_search: z.boolean().optional().describe('let the model search the web (default true)'),
       model: z.string().optional().describe('a specific model name; default: chosen by depth'),
       timeout_seconds: z.number().int().optional().describe('default 1200 for deep, 300 for fast; max 1800'),

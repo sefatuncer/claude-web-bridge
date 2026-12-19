@@ -72,6 +72,8 @@ Claude Desktop, in `claude_desktop_config.json` (Settings, Developer, Edit Confi
 }
 ```
 
+To update later: `npm run update`. It pulls from GitHub, reinstalls the dependencies when they changed, and refreshes the skill copies in `~/.claude/skills/` and `~/.codex/skills/`. Agent sessions that are already running keep the old code until they restart.
+
 Copying `skill/web-bridge` into `~/.claude/skills/` (or `~/.codex/skills/`) is optional, but worth it. The skill tells the agent which tool fits which job, and how to report journal metrics without mixing up sources: a SCImago quartile is not a JCR quartile.
 
 ## First run
@@ -91,7 +93,7 @@ The first time a page needs the browser, Chrome starts minimized. If you have a 
 | `web_open` | Brings the window to the front so you can log in or click a check. With `wait_seconds` it returns as soon as you are through. |
 | `web_snapshot`, `web_click`, `web_type` | Let the agent use interactive sites such as JCR, Web of Science or Scopus once you are signed in. |
 | `web_upload` | Puts local files into a page's upload field (Zenodo, OSF, a submission system). Key and credential files are refused. |
-| `ask_ai` | Asks ChatGPT (through the Codex CLI and your ChatGPT plan, highest reasoning, live web search) or Gemini (through the Gemini API and your key, newest Pro model, Google Search with sources) a question, with a paper PDF, figures or a draft attached, and waits for the answer. |
+| `ask_ai` | Asks ChatGPT (through the Codex CLI and your ChatGPT plan, highest reasoning, live web search) or Gemini (through the Gemini API and your key, newest Pro model, Google Search with sources) a question, with a paper PDF, figures or a draft attached, and waits for the answer. `pages: "3-6"` sends only those PDF pages, which saves the plan's allowance (the Free plan's runs out quickly). |
 | `ai_image` | Generates or edits an image with Gemini's image model and saves it to disk. |
 | `web_status` | Shows whether Chrome is running, where files go, and recent download counts. |
 

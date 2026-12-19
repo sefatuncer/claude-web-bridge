@@ -26,7 +26,7 @@ If the tools are not visible yet, load them first. In Claude Code they can be de
 | Web of Science, JCR, Scopus, or anything behind a sign-in | `web_open(url, wait_seconds: 300)`, see "Sign-in" |
 | A search form or an interactive site | `web_read(url, mode: "browser")`, then `web_snapshot`, `web_type`, `web_click` |
 | Upload files to a site (Zenodo, OSF, a submission system) | `web_upload(files, ref)`, see "Uploading and publishing" |
-| A second opinion from ChatGPT or Gemini, with the paper attached | `ask_ai(provider, question, files)`, see "Asking another model" |
+| A second opinion from ChatGPT or Gemini, with the paper attached | `ask_ai(provider, question, files, pages: "3-6")`, see "Asking another model" |
 | An image from a prompt (sketch, slide, poster, graphical-abstract draft) | `ai_image(prompt)` |
 | The user has to log in or click something | `web_open(url)` |
 
@@ -216,8 +216,14 @@ Add `find: "\"title\"|\"doi\""` to get just titles and DOIs. The Zenodo search p
 
 `ask_ai(provider, question, files?, depth?, web_search?)` asks another model and waits for the answer.
 
-- `provider: "chatgpt"` runs the Codex CLI signed in with the user's ChatGPT plan. `depth: "deep"` (default) uses the highest reasoning effort and live web search. PDFs are turned into text first; images go along as images.
-- `provider: "gemini"` uses the Gemini API with the user's key. `depth: "deep"` takes the newest Pro model and falls back to Flash when the key has no Pro quota (the result says so). With `web_search` the answer is grounded in Google Search and lists its sources. PDFs and images go to the model as they are (18 MB in all).
+- `provider: "chatgpt"` runs the Codex CLI signed in with the user's ChatGPT plan. `depth: "deep"` (default) uses the highest reasoning effort (the model thinks before answering) and live web search; keep it for real questions. `depth: "fast"` still reasons, at medium effort. PDFs are turned into text first; images go along as images.
+- The ChatGPT plan (often the Free plan) has a usage allowance that resets after some hours. Long inputs, many images and high reasoning use more of it. So send only what the question needs:
+  - `pages: "3-6"` sends the text of those PDF pages only (figures are dropped). Use it for any paper longer than a few pages.
+  - Or write the relevant section to a `.md` file and attach that.
+  - One or two images, not a folder of figures. One question per call, not a batch.
+  - If the result says the allowance is used up, do not retry. Tell the user when it resets, as quoted, or ask Gemini.
+- Nothing is uploaded to chatgpt.com: Codex reads the files on this computer, and their text goes to OpenAI as part of the question.
+- `provider: "gemini"` uses the Gemini API with the user's key. `depth: "deep"` takes the newest Pro model and falls back to Flash when the key has no Pro quota or a model is busy (the result says so). With `web_search` the answer is grounded in Google Search and lists its sources. PDFs and images go to the model as they are (18 MB in all); with `pages`, only the text of those pages goes.
 - The other model does not see this conversation: write the question so it stands alone (what the paper is, what you want checked, what form the answer should take).
 - Use it for a second reading: an interpretation of a result, a method or proof, a statistical choice, a reviewer comment, a translation. Asking both and comparing is often the best check.
 - The answer is an opinion, not a source. Check every fact, number and reference in it against the paper or a primary source; never cite it.
