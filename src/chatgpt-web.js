@@ -205,10 +205,19 @@ export async function askChatGPTWeb({ question, files = [], pages, thinking = tr
   }
 
   // Images: through the page's file field.
+  // The page may offer only single-file fields; then the images go one at a time.
   if (images.length) {
-    const input = p.locator('input[type="file"]').first();
-    if (!(await input.count())) throw new Error('No file field on chatgpt.com to attach the images.');
-    await input.setInputFiles(images.map((f) => f.file));
+    const multi = p.locator('input[type="file"][multiple]').first();
+    if (await multi.count()) {
+      await multi.setInputFiles(images.map((f) => f.file));
+    } else {
+      const input = p.locator('input[type="file"]').first();
+      if (!(await input.count())) throw new Error('No file field on chatgpt.com to attach the images.');
+      for (const f of images) {
+        await input.setInputFiles(f.file);
+        await sleep(1500);
+      }
+    }
     await sleep(1500);
   }
 
