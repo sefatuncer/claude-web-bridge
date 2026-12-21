@@ -111,7 +111,7 @@ Do not retry the same address in a loop, and say plainly what could not be read.
 
 - `paper_info(doi or url)` returns Crossref-verified metadata, the abstract and keywords from the publisher page, and any legal open copies. When the site blocks or shows no abstract, OpenAlex, Semantic Scholar or Europe PMC fill in. Use it whenever the full text is not needed, and before downloading.
 - `web_download(doi or url)` finds the PDF link, downloads one file and checks that it really is a PDF.
-  - For any other file (dataset, archive, image, spreadsheet, BibTeX), pass `expect: "any"`. A URL that ends in such a file type gets it by default. The file name comes from the server when it sends one.
+  - For any other file (dataset, archive, image, spreadsheet, BibTeX), pass `expect: "any"`. A URL that ends in such a file type gets it by default. The file name comes from the server when it sends one. A large archive is waited for while data keeps arriving (up to 60 minutes; it stops after 2 minutes without new data), so a long download is not an error; the call may move to the background.
   - A PDF behind a bot check is fetched once the check passes.
   - If the publisher copy is locked, it tries legal open copies of the same DOI, found through OpenAlex, Semantic Scholar, Europe PMC, OpenAIRE (university repositories, HAL, Zenodo) and DOAJ (open-access journals). When the copy is a preprint or accepted manuscript, the result says so. Pass that on, and cite the published article.
   - When the site does not declare its PDF and the link was picked from the page, the result says so. Check the first page of the file before using it.

@@ -812,7 +812,10 @@ async function mainFrameId(p) {
 // callback that turns true once a download has begun, so a navigation can
 // stop waiting on a bot-check page whose success turned into a download.
 // startTimeoutMs may be a function of the trigger's result.
-export async function captureDownload(p, trigger, { startTimeoutMs = 15000, timeoutMs = 120000 } = {}) {
+// timeoutMs is a stall limit: the wait ends when no bytes have arrived for
+// that long. A large file (a dataset archive) that keeps arriving is waited
+// for up to maxMs in all.
+export async function captureDownload(p, trigger, { startTimeoutMs = 15000, timeoutMs = 120000, maxMs = 3600000 } = {}) {
   const { browser } = await getContext();
   const frameId = await mainFrameId(p).catch(() => null);
   const cdp = await browser.newBrowserCDPSession();
@@ -821,6 +824,9 @@ export async function captureDownload(p, trigger, { startTimeoutMs = 15000, time
   let downloadUrl = null;
   let finished = null;
   let failed = null;
+  let received = 0;
+  let total = 0;
+  let lastProgress = 0;
   try {
     cdp.on('Browser.downloadWillBegin', (e) => {
       if (guid) return;
@@ -831,6 +837,11 @@ export async function captureDownload(p, trigger, { startTimeoutMs = 15000, time
     });
     cdp.on('Browser.downloadProgress', (e) => {
       if (e.guid !== guid) return;
+      if (e.receivedBytes > received) {
+        received = e.receivedBytes;
+        lastProgress = Date.now();
+      }
+      if (e.totalBytes) total = e.totalBytes;
       if (e.state === 'completed') finished = true;
       if (e.state === 'canceled') failed = 'download was canceled';
     });
@@ -852,9 +863,22 @@ export async function captureDownload(p, trigger, { startTimeoutMs = 15000, time
     while (!guid && Date.now() - t0 < startWait) await sleep(200);
     if (!guid) return { started: false, triggerError, result };
     const t1 = Date.now();
-    while (!finished && !failed && Date.now() - t1 < timeoutMs) await sleep(250);
+    lastProgress = Math.max(lastProgress, t1);
+    let beat = t1;
+    while (!finished && !failed && Date.now() - lastProgress < timeoutMs && Date.now() - t1 < maxMs) {
+      await sleep(250);
+      if (Date.now() - beat > 30000) {
+        heartbeat();
+        beat = Date.now();
+      }
+    }
     if (failed) throw new Error(failed);
-    if (!finished) throw new Error('download timed out');
+    if (!finished) {
+      const mb = (n) => (n / 1048576).toFixed(1);
+      const got = total ? `${mb(received)} of ${mb(total)} MB` : `${mb(received)} MB`;
+      const why = Date.now() - t1 >= maxMs ? `still running after ${Math.round(maxMs / 60000)} min` : `no data for ${Math.round(timeoutMs / 1000)} s`;
+      throw new Error(`download timed out (${why}; ${got} received)`);
+    }
     return { started: true, file: path.join(STAGING_DIR, guid), suggestedFilename, url: downloadUrl, result };
   } finally {
     await cdp.detach().catch(() => {});
