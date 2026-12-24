@@ -524,11 +524,20 @@ async function webType({ ref, text: value, submit = false }) {
   if ((await loc.count()) === 0) throw new Error(`No element with ref ${ref}. Call web_snapshot again.`);
   const kind = await loc.evaluate((el) => `${el.tagName.toLowerCase()}:${el.type || ''}`);
   if (/password/.test(kind)) throw new Error('Refusing to type into a password field. Ask the user to log in themselves via web_open.');
-  try {
-    await loc.fill(value, { timeout: 10000 });
-  } catch {
-    await loc.click({ timeout: 10000 });
-    await p.keyboard.type(value, { delay: 20 });
+  if (kind.startsWith('select:')) {
+    // A drop-down takes one of its option labels, as web_snapshot lists them.
+    const labels = await loc.evaluate((el) => [...el.options].map((o) => o.text.replace(/\s+/g, ' ').trim()));
+    const want = String(value).replace(/\s+/g, ' ').trim().toLowerCase();
+    const index = labels.findIndex((l) => l.toLowerCase() === want);
+    if (index < 0) throw new Error(`The drop-down has no option "${value}". Options: ${labels.slice(0, 40).join(' | ')}`);
+    await loc.selectOption({ index }, { timeout: 10000 });
+  } else {
+    try {
+      await loc.fill(value, { timeout: 10000 });
+    } catch {
+      await loc.click({ timeout: 10000 });
+      await p.keyboard.type(value, { delay: 20 });
+    }
   }
   if (submit) {
     await loc.press('Enter');
@@ -685,7 +694,7 @@ server.registerTool(
   'web_type',
   {
     title: 'Type into a field in the bridge tab',
-    description: 'Type text into the input with the given ref (search boxes, filters). submit=true presses Enter. Refuses password fields. Returns a fresh snapshot.',
+    description: 'Type text into the input with the given ref (search boxes, filters, form fields). For a drop-down (select), pass the option label as web_snapshot lists it. submit=true presses Enter. Refuses password fields. Returns a fresh snapshot.',
     inputSchema: {
       ref: z.number().int(),
       text: z.string(),

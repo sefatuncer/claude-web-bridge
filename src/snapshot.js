@@ -35,7 +35,11 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       const item = { ref: n, role, name: String(label).replace(/\s+/g, ' ').trim().slice(0, 90) };
       if (isFile) item.name = `file upload${el.multiple ? ' (several files)' : ''}${el.accept ? `, accepts ${el.accept}` : ''}${item.name ? `: ${item.name}` : ''}`.slice(0, 120);
       if (tag === 'a') item.href = el.href;
-      if (tag === 'select') item.options = [...el.options].slice(0, 15).map((o) => o.text.trim());
+      if (tag === 'select') {
+        item.options = [...el.options].slice(0, 15).map((o) => o.text.trim());
+        item.selected = el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '';
+      }
+      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = el.checked;
       els.push(item);
     }
     return { url: location.href, title: document.title, text: document.body ? document.body.innerText : '', elements: els, total: n };
@@ -46,7 +50,8 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
   const lines = data.elements.map((e) => {
     let s = `[${e.ref}] ${e.role} "${e.name}"`;
     if (e.href) s += ` -> ${e.href.length > 140 ? e.href.slice(0, 140) + '...' : e.href}`;
-    if (e.options) s += ` options: ${e.options.join(' | ')}`;
+    if (e.options) s += ` options: ${e.options.join(' | ')}; selected: ${e.selected}`;
+    if (e.checked !== undefined) s += e.checked ? ' (checked)' : ' (not checked)';
     return s;
   });
   const more = data.total > data.elements.length ? `\n(${data.total - data.elements.length} more elements not listed)` : '';

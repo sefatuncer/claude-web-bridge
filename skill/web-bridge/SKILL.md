@@ -196,7 +196,7 @@ Publishing is permanent: a Zenodo record and its DOI cannot be deleted and its f
 1. The user signs in: `web_open(url, wait_seconds: 300)`. When no Zenodo or OSF token is set, the same steps work on those sites too; `https://sandbox.zenodo.org` is Zenodo's practice site, its DOIs are not real.
 2. Open the upload page with `web_read(url, mode: "browser")`, then `web_snapshot`. Start pages are in the table below.
 3. `web_upload(files: [absolute paths], ref)` with the ref of the "file upload" field or of the button that opens the file dialog. Upload only the files the user named for this. Take `web_snapshot` again until the page shows the files as uploaded.
-4. Fill the form with `web_type` and `web_click`: title, authors, description, licence, resource type. Use what the user gave you; ask for what is missing, and do not invent authors, ORCIDs or licences.
+4. Fill the form with `web_type` and `web_click` (for a drop-down, `web_type` takes the option label; the snapshot shows what is selected or checked): title, authors, description, licence, resource type. Use what the user gave you; ask for what is missing, and do not invent authors, ORCIDs or licences.
 5. Save the draft, so nothing is lost if the browser closes while you wait. Publish or submit as in point 2 above: when the user asked for it. A submitted manuscript is with the journal.
 6. After publishing, read the DOI or confirmation from the page and report it as printed.
 
