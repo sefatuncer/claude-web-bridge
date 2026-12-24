@@ -133,7 +133,7 @@ This isn't a way around paywalls or anyone's terms. It reaches only what you can
 - Plain HTTP requests say who they are (`claude-web-bridge` in the user agent). Nothing is disguised.
 - The browser's debugging port listens only on 127.0.0.1. Still, any program on your machine can use it while the bridge Chrome is open. The bridge closes the browser two minutes after the agents are done, so the port is not left open.
 - So that a university login survives that automatic close, session cookies are given a 7-day expiry in the bridge profile's own cookie store. The site can still end the session on its side.
-- The agent never types a password and never clicks a bot check. It uploads only files you name, and asks before a final Publish or Submit.
+- The agent never types a password and never clicks a bot check. What you type into a password or one-time-code field is not shown to it; `web_snapshot` only says whether the field is filled in. It uploads only files you name, and asks before a final Publish or Submit.
 - ChatGPT and Gemini are reached only through their official routes (Codex CLI, Gemini API). The bridge does not type into or click on the chat pages of AI services: their terms forbid automated use, and accounts get closed for it. Questions and files you send that way go to OpenAI or Google.
 - The Gemini key is read from `GEMINI_API_KEY`, sent only in a request header and never logged.
 - The log (`bridge.log`, at most two 1 MB files) keeps only site and path, never query strings, cookies or page text. Saved pages are deleted after a week.

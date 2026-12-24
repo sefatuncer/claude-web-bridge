@@ -200,7 +200,7 @@ Publishing is permanent: a Zenodo record and its DOI cannot be deleted and its f
 5. Save the draft, so nothing is lost if the browser closes while you wait. Publish or submit as in point 2 above: when the user asked for it. A submitted manuscript is with the journal.
 6. After publishing, read the DOI or confirmation from the page and report it as printed.
 
-Key, password and settings files are refused by `web_upload` and by the API tools. Never type a password; `web_type` refuses password fields.
+Key, password and settings files are refused by `web_upload` and by the API tools. Never type a password; `web_type` refuses password fields, and `web_snapshot` only says whether a password field is filled in.
 
 | Site | Start page (after sign-in) | What cannot be undone |
 |---|---|---|

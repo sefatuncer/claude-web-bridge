@@ -23,17 +23,25 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       const role =
         el.getAttribute('role') ||
         (/tree-node-content-wrapper/.test(el.getAttribute('class') || '') ? 'treeitem' : tag === 'input' ? `input[${el.type || 'text'}]` : tag);
+      // What the user typed into a password or one-time-code field never leaves the page,
+      // also when a "show password" button has turned the field into a text input.
+      const secret =
+        (tag === 'input' || tag === 'textarea') &&
+        (el.type === 'password' ||
+          /password|one-time-code/i.test(el.getAttribute('autocomplete') || '') ||
+          (!/^(button|submit|reset|checkbox|radio|file|image)$/.test(el.type) &&
+            /passw|passcode|passphrase|pwd|one.?time.?code|\botp\b/i.test(`${el.name || ''} ${el.id || ''}`)));
       const label =
         el.getAttribute('aria-label') ||
         (el.labels && el.labels[0] && el.labels[0].innerText) ||
-        el.innerText ||
-        el.value ||
+        (secret ? '' : el.innerText || el.value) ||
         el.getAttribute('placeholder') ||
         el.getAttribute('title') ||
         el.getAttribute('alt') ||
         '';
       const item = { ref: n, role, name: String(label).replace(/\s+/g, ' ').trim().slice(0, 90) };
       if (isFile) item.name = `file upload${el.multiple ? ' (several files)' : ''}${el.accept ? `, accepts ${el.accept}` : ''}${item.name ? `: ${item.name}` : ''}`.slice(0, 120);
+      if (secret) item.secret = el.value ? 'filled in, value hidden' : 'empty';
       if (tag === 'a') item.href = el.href;
       if (tag === 'select') {
         item.options = [...el.options].slice(0, 15).map((o) => o.text.trim());
@@ -51,6 +59,7 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
     let s = `[${e.ref}] ${e.role} "${e.name}"`;
     if (e.href) s += ` -> ${e.href.length > 140 ? e.href.slice(0, 140) + '...' : e.href}`;
     if (e.options) s += ` options: ${e.options.join(' | ')}; selected: ${e.selected}`;
+    if (e.secret) s += ` (${e.secret})`;
     if (e.checked !== undefined) s += e.checked ? ' (checked)' : ' (not checked)';
     return s;
   });
