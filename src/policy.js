@@ -66,6 +66,8 @@ const BROWSER_FIRST = [
   'inderscience.com', 'igi-global.com', 'informs.org', 'aeaweb.org', 'usenix.org',
   // Research repositories: pages built by JavaScript, and the upload forms need the user's session.
   'osf.io', 'zenodo.org', 'figshare.com',
+  // Library remote access (VETIS): databases are served under this host to a signed-in reader.
+  'vetisonline.com',
 ];
 
 export function prefersBrowser(url) {
@@ -90,6 +92,10 @@ export function loginWall(url) {
     if (/^(access\.clarivate\.com|id\.elsevier\.com|idp\.springer\.com|login\.openathens\.net|my\.openathens\.net)$/.test(host)) return true;
     // Whole host labels only: "authors.elsevier.com" is not a sign-in host.
     if (/(^|\.)(login|signin|sso|idp|auth|wayf|shibboleth|openathens|adfs)\d*\./.test(host)) return true;
+    // VETIS, the remote access of many Turkish university libraries: without a session its start page
+    // has p=0 or no p (signed in: p=1), and a database address ends at /coproxy/error/401.
+    if (/\/vetis\w*\/(index\.php)?$/i.test(u.pathname) && (u.searchParams.get('p') || '0') === '0') return true;
+    if (host.endsWith('.vetisonline.com') && /^\/coproxy\/error\/401/.test(u.pathname)) return true;
     return /\/(login|log-in|signin|sign-in|showLogin|ssostart|wayf|Shibboleth\.sso|idp\/profile|oauth2?\/authorize|saml2?)(\/|\.|$)/i.test(u.pathname);
   } catch {
     return false;

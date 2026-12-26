@@ -72,7 +72,9 @@ Entry points:
 | Scopus | `https://www.scopus.com` | preview only: sources with CiteScore (`https://www.scopus.com/sources`) and author profiles |
 | Master Journal List (which WoS index a journal is in) | `https://mjl.clarivate.com/search-results?issn=<ISSN>` | open |
 
-University access usually goes through the "institutional sign in" link of the site, or through the library's own link (EZproxy, OpenAthens); the user knows which. After one login the session usually lasts for days.
+University access usually goes through the "institutional sign in" link of the site, or through the library's own link (EZproxy, OpenAthens, VETİS); the user knows which. After one login the session usually lasts for days.
+
+VETİS (many Turkish university libraries; address like `https://<library>/vetisbt/`): the user signs in on its start page with `web_open(url, wait_seconds: 300)` (password and image code, so never the agent). The list at `?p=1` then links each database as `inc/vetisbaglanti.php?recordid=<id>`. Open one with `web_read(link, mode: "browser")`; it leads to `https://<id>.vetisonline.com`, the database with the university's subscription. Keep that host and use the database's usual paths: an article page there goes to `web_download`. A "Sign-in page" note or `/coproxy/error/401` means the session ended: ask the user to sign in again on the start page. The account is personal; use it only for the work of the person who signed in.
 
 ## Searching publisher sites
 
