@@ -50,6 +50,23 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = el.checked;
       els.push(item);
     }
+    // Some sites (TikTok Studio menus) build menu rows from plain divs without a
+    // role. Text with a pointer cursor outside the elements above is listed too.
+    let extra = 0;
+    for (const el of document.querySelectorAll('div, span, li, p, td, label')) {
+      if (extra >= 60 || els.length >= maxEl) break;
+      if (![...el.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) continue;
+      if (el.closest(SEL) || el.querySelector(SEL)) continue;
+      const st = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (st.cursor !== 'pointer' || st.visibility === 'hidden' || r.width === 0 || r.height === 0) continue;
+      const name = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!name || name.length > 60) continue;
+      n += 1;
+      extra += 1;
+      el.setAttribute('data-wb-ref', String(n));
+      els.push({ ref: n, role: 'clickable text', name });
+    }
     return { url: location.href, title: document.title, text: document.body ? document.body.innerText : '', elements: els, total: n };
   }, maxElements);
 
