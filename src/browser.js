@@ -565,7 +565,7 @@ export async function challengeState(p) {
         /just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|bir dakika|making sure you.re not a bot/.test(title) ||
         /verify you are human|nsan olduğunuzu doğrulayın|enable javascript and cookies to continue|checking if the site connection is secure|performing security verification|güvenlik doğrulaması yapılıyor|press & hold|basılı tutun|unusual traffic from your computer/.test(body) ||
         (short &&
-          (/challenge-platform\/(?!scripts\/jsd)|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) ||
+          (/challenge-platform\/(?!scripts\/(?:jsd|precursor)\b)|cf-chl|cf_chl|px-captcha|captcha-delivery|turnstile/.test(html) ||
             /security check|güvenlik kontrolü/.test(title) ||
             /proof[- ]of[- ]work|verif(y|ying) your connection|solution found/.test(body) ||
             /pow-challenge|\.within\.website/.test(location.href)));

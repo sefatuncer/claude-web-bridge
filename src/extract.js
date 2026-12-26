@@ -136,7 +136,7 @@ export function looksLikeChallenge(html) {
   const titleMatch = head.match(/<title[^>]*>([^<]*)<\/title>/);
   const title = titleMatch ? titleMatch[1] : '';
   if (/just a moment|attention required|checking your browser|ddos-guard|verify you are human|are you a robot|making sure you.re not a bot/.test(title)) return true;
-  if (/challenge-platform\/(?!scripts\/jsd)|cf-chl|cf_chl|px-captcha|captcha-delivery|pow-challenge|anubis/.test(head) && head.length < 60000) return true;
+  if (/challenge-platform\/(?!scripts\/(?:jsd|precursor)\b)|cf-chl|cf_chl|px-captcha|captcha-delivery|pow-challenge|anubis/.test(head) && head.length < 60000) return true;
   if (/security check/.test(title) && head.length < 30000) return true;
   return /enable javascript and cookies to continue|checking if the site connection is secure/.test(head);
 }

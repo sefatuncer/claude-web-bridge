@@ -117,6 +117,21 @@ async function findPdfLink(p) {
   });
 }
 
+// Under a library's remote access (VETIS) the page still declares its PDF at the
+// publisher's own host, where the reader has no session. Ask for the same path
+// on the host the page was served from.
+export function onLibraryHost(pdfUrl, landing) {
+  try {
+    const pdf = new URL(pdfUrl);
+    const page = new URL(landing);
+    const viaLibrary = (h) => h.endsWith('.vetisonline.com');
+    if (!viaLibrary(page.hostname) || viaLibrary(pdf.hostname)) return pdfUrl;
+    return new URL(pdf.pathname + pdf.search, page.origin).toString();
+  } catch {
+    return pdfUrl;
+  }
+}
+
 function saveBuffer(buf, outDir, name) {
   const dest = uniquePath(outDir, name);
   fs.writeFileSync(dest, buf);
@@ -276,6 +291,7 @@ async function downloadOnce(url, { dir, filename, expect = 'pdf', humanWaitMs },
 
   const landing = p.url();
   Object.assign(info, metaFromHtml(await p.content(), landing));
+  if (info.pdfUrl) info.pdfUrl = onLibraryHost(info.pdfUrl, landing);
   let pdfUrl = info.pdfUrl || (await findPdfLink(p));
   if (pdfUrl && !info.pdfUrl) {
     info.note = 'The site does not declare its PDF, so the link was picked from the page. Check the first page to confirm it is the right paper.';
