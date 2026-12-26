@@ -50,7 +50,7 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 - A check that wants a click ("Verify you are human") brings the window to the front, and the bridge waits about a minute for the user to click it, then continues by itself. Tell the user a box may appear in the bridge window. The bridge never clicks or solves these itself.
 - If the result still says a check is showing, ask the user to click it, then call `web_open(url, wait_seconds: 120)`. It returns once the check clears; then call `web_read()` without a url. The clearance stays in the bridge profile, so the site usually does not ask again for a while.
 - Cookie banners are answered with the banner's own "Reject all" / "Necessary only" button, and banners are left out of the text.
-- For a login (university SSO, OpenAthens, publisher or Clarivate account), call `web_open(url)` and let the user log in in that window. Never type credentials.
+- For a login (university SSO, OpenAthens, publisher or Clarivate account), follow "Sign-in" below: try the saved session first, and open the window only when the user says to connect. Never type credentials.
 - The browser closes by itself two minutes after the last call of any agent, and when the last agent session ends; the next call starts it again (a few seconds, logins and cleared checks are kept). A page opened with `web_open` and left unused for longer is gone, so open it again before `web_snapshot` or `web_click`. A window in front of the user stays up to 15 minutes, and so does the page after `web_click`, `web_type` or `web_upload` (a half-filled form, a running upload). Session logins are kept across the close as well.
 - If the main bridge profile is stuck (its window hangs or is still closing), the bridge starts a second browser, usually Edge, with a profile of its own. Reading works the same, but logins and cleared checks of the main profile are not there. `web_status` shows which browser runs.
 - The window comes to the front once when the user is needed. If they turn to something else, the bridge does not take the focus again; say in the chat what is waiting in the bridge window.
@@ -59,9 +59,10 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 
 Only the user signs in. The bridge reaches what their institution or account reaches, nothing more.
 
-1. A result that says "Sign-in page" means the site wants a login. Tell the user which site, and that the bridge window is coming to the front.
-2. Call `web_open(url, wait_seconds: 300)` with the page you wanted. It returns as soon as the user is past the sign-in page, and the window minimizes again. If it returns with the sign-in page still showing, wait for the user to say they are done.
-3. Go on with `web_read()` without a url, or with `web_snapshot`, `web_type`, `web_click`. Take a new snapshot after every navigation.
+1. Try it yourself first. Logins stay in the bridge profile, so read or download the page without asking the user to sign in.
+2. A result that says "Sign-in page" means the saved session does not reach it. Do not open the window. Say in the chat, in one line, what could not be reached and that a sign-in is needed, and go on with what works without it (`paper_info`, legal open copies). Say it once, not for every paper.
+3. When the user says to connect ("let's connect", "bağlanalım"), do it together: tell them what to enter, then call `web_open(url, wait_seconds: 300)` with the page you wanted. It returns as soon as the user is past the sign-in page, and the window minimizes again. If it returns with the sign-in page still showing, wait for the user to say they are done.
+4. Go on with `web_read()` without a url, or with `web_snapshot`, `web_type`, `web_click`. Take a new snapshot after every navigation.
 
 Entry points:
 
@@ -74,7 +75,7 @@ Entry points:
 
 University access usually goes through the "institutional sign in" link of the site, or through the library's own link (EZproxy, OpenAthens, VETİS); the user knows which. After one login the session usually lasts for days.
 
-VETİS (many Turkish university libraries; address like `https://<library>/vetisbt/`): the user signs in on its start page with `web_open(url, wait_seconds: 300)` (password and image code, so never the agent). The list at `?p=1` then links each database as `inc/vetisbaglanti.php?recordid=<id>`. Open one with `web_read(link, mode: "browser")`; it leads to `https://<id>.vetisonline.com`, the database with the university's subscription. Keep that host and use the database's usual paths: an article page there goes to `web_download`. A "Sign-in page" note or `/coproxy/error/401` means the session ended: ask the user to sign in again on the start page. The account is personal; use it only as its holder has approved, one article at a time.
+VETİS (many Turkish university libraries; address like `https://<library>/vetisbt/`): the user signs in on its start page with `web_open(url, wait_seconds: 300)` (password and image code, so never the agent). The list at `?p=1` then links each database as `inc/vetisbaglanti.php?recordid=<id>`. Open one with `web_read(link, mode: "browser")`; it leads to `https://<id>.vetisonline.com`, the database with the university's subscription. Keep that host and use the database's usual paths: an article page there goes to `web_download`. A "Sign-in page" note or `/coproxy/error/401` means the session ended: report it and wait for the user to say to connect, as above. The account is personal; use it only as its holder has approved, one article at a time.
 
 ## Searching publisher sites
 
@@ -145,7 +146,7 @@ If nothing open exists, say so and give the abstract. Two legal routes remain, a
 - Write to the author. A short e-mail usually gets the PDF within a day.
 - Ask the library for an interlibrary loan or document delivery.
 
-If the user has university remote access (EZproxy, OpenAthens, VPN), they log in once through `web_open`. After that, `web_download` gets what the institution subscribes to.
+If the user has university remote access (EZproxy, OpenAthens, VPN), they log in once through `web_open`. After that, `web_download` gets what the institution subscribes to, without asking again while the session lasts.
 
 ## Journal metrics
 

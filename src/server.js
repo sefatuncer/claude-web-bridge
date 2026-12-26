@@ -103,14 +103,15 @@ function header(entry) {
   if (paywall.length) {
     lines.push(
       `Paywall markers: ${paywall.join(', ')}. Possibly only the abstract is visible. paper_info gives the abstract and any legal open copy; ` +
-        'if the user has institutional access, web_open on this URL lets them log in.'
+        'if the user has institutional access, say so in the chat; web_open on this URL lets them log in when they say they are ready.'
     );
   }
   if (loginWall(finalUrl)) {
     lines.push(
       'Sign-in page: the site wants a login (institution, publisher, Clarivate, OSF, Zenodo or other account) before it shows this. ' +
-        'Tell the user that the bridge window will come to the front for them to sign in, then call web_open with the ' +
-        'url you wanted and wait_seconds: 300; it returns once they are in. Never type credentials yourself.'
+        'The saved session was tried and does not reach it. Do not open the window unasked: say in the chat in one line what could ' +
+        'not be reached and that a sign-in is needed, and go on with what works without it (paper_info, legal open copies). When the ' +
+        'user says to connect, call web_open with the url you wanted and wait_seconds: 300; it returns once they are in. Never type credentials yourself.'
     );
   }
   if (status && status >= 400) {
@@ -124,7 +125,7 @@ function header(entry) {
       lines.push(`Note: HTTP ${status}, the page does not exist (any more). Check the address; for a paper use its DOI with paper_info; ${archive}.`);
     } else if (status === 401 || status === 403 || status === 451) {
       lines.push(
-        `Note: HTTP ${status}, the site refuses this page (already tried twice in the browser). If it needs a sign-in or a subscription, call web_open with the url so the user can sign in. ` +
+        `Note: HTTP ${status}, the site refuses this page (already tried twice in the browser). If it needs a sign-in or a subscription, tell the user; call web_open with the url when they say to connect. ` +
           `If it refuses this network or country, the bridge does not go around that: use another source (paper_info for a paper), or ${archive}.`
       );
     } else {
@@ -652,7 +653,7 @@ server.registerTool(
     description:
       'Bring the bridge Chrome window to the front (optionally at a URL) so the USER can log in (university SSO, ' +
       'OpenAthens, publisher or Clarivate account) or click a bot check. The bridge never types passwords and never ' +
-      'solves CAPTCHAs. Tell the user what to do in that window first; with wait_seconds it returns as soon as the ' +
+      'solves CAPTCHAs. For a sign-in, call it only when the user has said to connect. Tell the user what to do in that window first; with wait_seconds it returns as soon as the ' +
       'user is past a sign-in page or a bot check, and the window minimizes again. The window comes to the front once.',
     inputSchema: {
       url: z.string().optional().describe('URL to open; omit to just show the window'),
