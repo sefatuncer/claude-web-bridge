@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { chromium } from 'playwright-core';
-import { ACTIVITY_DIR, CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, IDLE_CLOSE_MS, PROFILE_DIR, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
+import { ACTIVITY_DIR, CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, IDLE_CLOSE_MS, PROFILE_DIR, SOUND, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
 import { blockReason } from './policy.js';
 import { log } from './log.js';
 
@@ -102,6 +102,7 @@ function spawnBrowser(exe, profileDir) {
     '--disable-renderer-backgrounding',
     '--window-size=1280,900',
   ];
+  if (!SOUND) args.push('--mute-audio');
   if (HEADLESS) args.push('--headless=new');
   else args.push(`--window-position=${OFFSCREEN},${OFFSCREEN}`);
   args.push(IDLE_URL);
@@ -187,7 +188,14 @@ async function claimIdlePage(context) {
 export async function getPage() {
   const { context } = await getContext();
   if (page && !page.isClosed()) return page;
-  page = (await claimIdlePage(context)) || (await context.newPage());
+  page = await claimIdlePage(context);
+  if (!page) {
+    // The user may have minimized the window by hand: keep it down.
+    const other = HEADLESS ? null : context.pages().find((p) => !p.isClosed());
+    const hidden = other && (await getWindowState(other).catch(() => '')) === 'minimized';
+    page = await context.newPage();
+    if (hidden) await setWindowState(page, 'minimized').catch(() => {});
+  }
   if (minimizeOnFirstPage) {
     minimizeOnFirstPage = false;
     await setWindowState(page, 'minimized').catch(() => {});
@@ -224,7 +232,13 @@ export function currentPage() {
 export async function setWindowState(p, windowState) {
   const s = await p.context().newCDPSession(p);
   try {
-    const { windowId } = await s.send('Browser.getWindowForTarget');
+    const { windowId, bounds: now } = await s.send('Browser.getWindowForTarget');
+    // A new tab un-minimizes the window where it last stood. Moved off the
+    // screen first, it does not come up in front of the user then.
+    if (windowState === 'minimized' && now.windowState !== 'minimized' && now.left > -10000 && now.top > -10000) {
+      if (now.windowState !== 'normal') await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await s.send('Browser.setWindowBounds', { windowId, bounds: { left: OFFSCREEN, top: OFFSCREEN } });
+    }
     await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState } });
     if (windowState === 'normal') {
       const { bounds } = await s.send('Browser.getWindowBounds', { windowId });

@@ -110,6 +110,7 @@ All optional, as environment variables:
 | `WEB_BRIDGE_DOWNLOAD_DIR` | `~/Downloads/web-bridge` |
 | `WEB_BRIDGE_HUMAN_WAIT` | `60`: seconds to wait for your click on a "Verify you are human" box. `0` turns the wait off. |
 | `WEB_BRIDGE_IDLE_CLOSE` | `120`: seconds without use by any agent after which the browser closes; it also closes when the last agent session ends. A window in front of you stays up to 15 minutes, and so does a page the agent is filling in or uploading to. `0` keeps the browser open. |
+| `WEB_BRIDGE_SOUND` | off: the bridge browser is muted, so a video that starts by itself is not heard. `1` turns the sound on. |
 | `GEMINI_API_KEY` | none. Your Gemini API key (https://aistudio.google.com/apikey), for `ask_ai` and `ai_image`. On Windows a user environment variable is enough. |
 | `ZENODO_TOKEN`, `ZENODO_SANDBOX_TOKEN` | none. A Zenodo personal access token (https://zenodo.org/account/settings/applications/tokens/new/, scopes `deposit:write` and `deposit:actions`), for `zenodo_deposit`; the sandbox one is made on sandbox.zenodo.org. |
 | `OSF_TOKEN` | none. An OSF personal access token (https://osf.io/settings/tokens/, scope `osf.full_write`), for `osf_project` and `osf_register`. |

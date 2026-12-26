@@ -24,6 +24,9 @@ export const DEFAULT_DOWNLOAD_DIR = process.env.WEB_BRIDGE_DOWNLOAD_DIR || path.
 
 export const CDP_PORT = Number(process.env.WEB_BRIDGE_CDP_PORT || 9333);
 export const HEADLESS = process.env.WEB_BRIDGE_HEADLESS === '1';
+// Pages open in a minimized window, so a video that starts by itself would play
+// with nothing on the screen to stop it. WEB_BRIDGE_SOUND=1 turns the sound on.
+export const SOUND = process.env.WEB_BRIDGE_SOUND === '1';
 // When a check needs a click ("Verify you are human"), the window comes to the
 // front and the bridge waits this long for the user to click it.
 export const HUMAN_WAIT_MS = HEADLESS ? 0 : Math.max(0, Number(process.env.WEB_BRIDGE_HUMAN_WAIT ?? 60)) * 1000;
