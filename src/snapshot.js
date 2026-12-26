@@ -2,8 +2,8 @@
 // Web of Science) that cannot be read from a URL alone. Elements get numeric
 // refs stored in a data attribute; click/type use those refs.
 
-export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElements = 250 } = {}) {
-  const data = await p.evaluate((maxEl) => {
+export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElements = 250, fromRef = 1 } = {}) {
+  const data = await p.evaluate(({ maxEl, from }) => {
     // Tree pickers (rc-tree / Ant Design TreeSelect) render their nodes without
     // a role, so the node title wrappers are listed by class as well.
     const SEL = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=treeitem], [role=combobox], [role=searchbox], [role=checkbox], [role=radio], [contenteditable=true], [class*="tree-node-content-wrapper"]';
@@ -18,7 +18,7 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       if (!isFile && (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none')) continue;
       n += 1;
       el.setAttribute('data-wb-ref', String(n));
-      if (els.length >= maxEl) continue;
+      if (n < from || els.length >= maxEl) continue;
       const tag = el.tagName.toLowerCase();
       const role =
         el.getAttribute('role') ||
@@ -65,10 +65,29 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
       n += 1;
       extra += 1;
       el.setAttribute('data-wb-ref', String(n));
-      els.push({ ref: n, role: 'clickable text', name });
+      if (n >= from) els.push({ ref: n, role: 'clickable text', name });
+    }
+    // Icon-only controls (a "..." menu that shows on hover) have no role and no
+    // text. They are listed with the text next to them, to tell the rows apart.
+    let icons = 0;
+    for (const svg of document.querySelectorAll('svg')) {
+      if (icons >= 40 || els.length >= maxEl) break;
+      let el = svg.parentElement;
+      if (!el || el.closest(SEL) || el.closest('[data-wb-ref]') || getComputedStyle(el).cursor !== 'pointer') continue;
+      while (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer' && !el.parentElement.innerText?.trim()) el = el.parentElement;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0 || getComputedStyle(el).visibility === 'hidden' || el.innerText?.trim() || el.querySelector(SEL)) continue;
+      let row = el.parentElement;
+      while (row && !row.innerText?.trim()) row = row.parentElement;
+      const near = (row?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+      const own = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-e2e') || el.getAttribute('data-testid') || '';
+      n += 1;
+      icons += 1;
+      el.setAttribute('data-wb-ref', String(n));
+      if (n >= from) els.push({ ref: n, role: 'clickable icon', name: `${own}${own && near ? ', ' : ''}${near ? `next to: ${near}` : ''}`.replace(/"/g, "'") });
     }
     return { url: location.href, title: document.title, text: document.body ? document.body.innerText : '', elements: els, total: n };
-  }, maxElements);
+  }, { maxEl: maxElements, from: fromRef });
 
   const text = data.text.replace(/\n{3,}/g, '\n\n');
   const slice = text.slice(offset, offset + maxChars);
@@ -80,7 +99,8 @@ export async function takeSnapshot(p, { maxChars = 12000, offset = 0, maxElement
     if (e.checked !== undefined) s += e.checked ? ' (checked)' : ' (not checked)';
     return s;
   });
-  const more = data.total > data.elements.length ? `\n(${data.total - data.elements.length} more elements not listed)` : '';
+  const last = data.elements.length ? data.elements[data.elements.length - 1].ref : fromRef - 1;
+  const more = data.total > last ? `\n(${data.total - last} more elements not listed; call web_snapshot with from_ref=${last + 1})` : '';
   const next = offset + maxChars < text.length ? `\nText continues: call web_snapshot with offset=${offset + maxChars}` : '';
   return [
     `URL: ${data.url}`,

@@ -425,10 +425,10 @@ async function webOpen({ url, wait_seconds = 0 }) {
   );
 }
 
-async function webSnapshot({ offset = 0, max_chars }) {
+async function webSnapshot({ offset = 0, max_chars, from_ref = 1 }) {
   const p = currentPage();
   if (!p || isIdleUrl(p.url())) throw new Error('No page is open in the bridge tab. Call web_read with a url (mode="browser") or web_open first.');
-  return text(await takeSnapshot(p, { offset, maxChars: Math.min(max_chars || 12000, 60000) }));
+  return text(await takeSnapshot(p, { offset, maxChars: Math.min(max_chars || 12000, 60000), fromRef: from_ref }));
 }
 
 async function afterAction(p) {
@@ -674,6 +674,7 @@ server.registerTool(
     inputSchema: {
       offset: z.number().int().min(0).optional(),
       max_chars: z.number().int().optional().describe('text chunk size, default 12000'),
+      from_ref: z.number().int().min(1).optional().describe('list elements from this ref on, when the last snapshot says more are not listed'),
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
