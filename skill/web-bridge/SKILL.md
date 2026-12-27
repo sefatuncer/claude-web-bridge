@@ -50,6 +50,7 @@ ISSNs work better than titles. A DOI can be passed anywhere a URL is accepted.
 - Automatic checks (Cloudflare "Just a moment", proof-of-work pages) are waited out. The window shows for a few seconds and minimizes again.
 - A check that wants a click ("Verify you are human") brings the window to the front, and the bridge waits about a minute for the user to click it, then continues by itself. Tell the user a box may appear in the bridge window. The bridge never clicks or solves these itself.
 - If the result still says a check is showing, ask the user to click it, then call `web_open(url, wait_seconds: 120)`. It returns once the check clears; then call `web_read()` without a url. The clearance stays in the bridge profile, so the site usually does not ask again for a while.
+- Visits to one site are spaced out across all agent sessions (15 s apart for half an hour after a bot check), so several calls to the same site take longer; use one call with `find` rather than many.
 - Cookie banners are answered with the banner's own "Reject all" / "Necessary only" button, and banners are left out of the text.
 - For a login (university SSO, OpenAthens, publisher or Clarivate account), follow "Sign-in" below: try the saved session first, and open the window only when the user says to connect. Never type credentials.
 - The browser closes by itself two minutes after the last call of any agent, and when the last agent session ends; the next call starts it again (a few seconds, logins and cleared checks are kept). A page opened with `web_open` and left unused for longer is gone, so open it again before `web_snapshot` or `web_click`. A window in front of the user stays up to 15 minutes, and so does the page after `web_click`, `web_type` or `web_upload` (a half-filled form, a running upload). Session logins are kept across the close as well.
@@ -101,6 +102,7 @@ The bridge already waits out automatic checks, loads a page a second time when t
 | What came back | What it means | Next step |
 |---|---|---|
 | "bot check is still showing" | a check wants a person | tell the user, then `web_open(url, wait_seconds: 120)` |
+| "has restricted access from this computer" | the site blocks this browser or network for now; there is nothing to click | do not retry; open sources, or ask the user to open the page in their own browser. Never a proxy, VPN or mirror |
 | "Sign-in page" | login needed | the steps under "Sign-in" |
 | HTTP 401, 403 or 451 with almost no text | the site refuses this page, network or country | `web_open` if a login may help; otherwise another source. Never a proxy, VPN or mirror to get around it |
 | HTTP 429 | too many requests | stop reading that site for a few minutes; use another source meanwhile |

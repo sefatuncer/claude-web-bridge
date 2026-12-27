@@ -171,7 +171,11 @@ export async function journalHomeLink(p, name) {
 
 async function tryUrl(p, url, K, homes = []) {
   if (blockReason(url)) return false;
-  await pace(url);
+  try {
+    await pace(url);
+  } catch {
+    return false; // the site restricts access for now
+  }
   const nav = await navigate(p, url);
   if (nav.challenge || nav.download || (nav.status && nav.status >= 400)) return false;
   // Sent back to the journal home: the page does not exist for this journal.
@@ -181,9 +185,9 @@ async function tryUrl(p, url, K, homes = []) {
 
 // Looks for the guide starting from one page (journal home or article).
 async function fromStart(p, start, name, tried, K) {
-  await pace(start);
   let nav;
   try {
+    await pace(start);
     nav = await navigate(p, start);
   } catch (e) {
     tried.push(`${start} (${String(e.message).split('\n')[0].slice(0, 80)})`);

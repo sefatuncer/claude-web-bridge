@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { ACTIVITY_DIR, CDP_PORT, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, HEADLESS, HUMAN_WAIT_MS, IDLE_CLOSE_MS, PROFILE_DIR, SOUND, STAGING_DIR, FETCH_USER_AGENT } from './config.js';
-import { blockReason } from './policy.js';
+import { blockReason, noteBotCheck } from './policy.js';
 import { log } from './log.js';
 
 // One shared Chrome (dedicated profile, debugging port on 127.0.0.1) serves
@@ -568,9 +568,14 @@ export function withLock(fn) {
 //   'passed' - the check reports success and the site is about to respond
 //   'user'   - a check that wants a person: "Verify you are human" checkbox,
 //              press-and-hold, image CAPTCHA
+//   'blocked' - the site restricts access for now; there is nothing to click
 export async function challengeState(p) {
   try {
     return await p.evaluate(() => {
+      // DataDome puts its page in a frame, so the text is not in this document.
+      // t=bv in the frame's address means access is restricted, without a puzzle.
+      const gate = document.querySelector('iframe[src*="captcha-delivery.com"]');
+      if (gate) return /[?&]t=bv(&|$)/.test(gate.src) ? 'blocked' : 'user';
       const title = (document.title || '').toLowerCase();
       const body = (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase();
       const html = document.documentElement.outerHTML.slice(0, 300000);
@@ -763,6 +768,12 @@ export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = 
     fronted = true;
     await showWindow(p);
   };
+  // Waiting or reloading does not lift a restriction.
+  if (state === 'blocked') {
+    log('bot-check', p.url(), { kind: state });
+    await noteBotCheck(p.url(), state);
+    return { status: response ? response.status() : null, finalUrl: p.url(), challenge: true, challengeKind: state, download: false };
+  }
   if (state !== 'none' && challengeWaitMs > 0 && !HEADLESS) {
     shown = (await getWindowState(p).catch(() => null)) !== 'normal';
     await front();
@@ -782,6 +793,8 @@ export async function navigate(p, url, { challengeWaitMs = 15000, humanWaitMs = 
     if (state === 'passed') await waitWhile(15000, () => state !== 'none');
   }
   const challenge = state !== 'none' && !stopWhen();
+  if (challenge) await noteBotCheck(p.url(), state);
+  else if (response && response.status() === 429) await noteBotCheck(p.url(), '429');
   if (shown && !challenge) await setWindowState(p, 'minimized').catch(() => {});
   // Some sites (Wiley, SAGE) answer a first visit with 403 or 503 and an
   // almost empty page while their script checks the browser, and serve the

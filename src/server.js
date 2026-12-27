@@ -11,7 +11,7 @@ import { z } from 'zod';
 console.log = console.info = console.debug = (...a) => console.error(...a);
 
 import { DEFAULT_MAX_CHARS, PAGES_DIR, STAGING_DIR, PROFILE_DIR, DEFAULT_DOWNLOAD_DIR, CHROME_PATH, FALLBACK_PATH, FALLBACK_PROFILE_DIR, CDP_PORT, HUMAN_WAIT_MS, IDLE_CLOSE_MS, INTERACTIVE_HOLD_MS, VERSION } from './config.js';
-import { normalizeTarget, prefersBrowser, blockReason, loginWall, uploadRefusal, chatUiRefusal, pace, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
+import { normalizeTarget, prefersBrowser, blockReason, loginWall, uploadRefusal, chatUiRefusal, pace, noteBotCheck, clearRestriction, quotaSummary, checkDownloadQuota, recordDownload } from './policy.js';
 import { directFetch, decodeBody, isPdf } from './fetcher.js';
 import { extractPage, looksLikeChallenge } from './extract.js';
 import {
@@ -257,6 +257,13 @@ function rawEntry(r, kind) {
 }
 
 function challengeMessage(nav) {
+  if (nav.challengeKind === 'blocked') {
+    return (
+      `${new URL(nav.finalUrl).hostname} has restricted access from this computer for now (too many or too fast visits from this browser or network). ` +
+      'This is not a check that can be clicked, and trying again can make it last longer, so the bridge leaves the site alone for an hour. ' +
+      'Use open sources instead (paper_info for a paper), or ask the user to open the page in their own browser and save the file.'
+    );
+  }
   if (nav.challengeKind === 'user' && HUMAN_WAIT_MS > 0) {
     return (
       `A "Verify you are human" check is showing at ${nav.finalUrl}. The bridge window was in front for ` +
@@ -307,6 +314,7 @@ async function webRead({ url, mode = 'auto', extract, offset = 0, max_chars, fin
     try {
       await pace(target);
       const r = await directFetch(target);
+      if (r.status === 429) await noteBotCheck(target, '429');
       const blocked = blockReason(r.finalUrl);
       if (blocked) throw new Error(`Blocked after redirect: ${blocked}`);
       const kind = rawKind(r.contentType);
@@ -391,6 +399,7 @@ async function webOpen({ url, wait_seconds = 0 }) {
   }
   await showWindow(p);
   log('web_open', p.url(), { wait_seconds });
+  if (!(await detectChallenge(p))) await clearRestriction(p.url());
 
   const waitMs = Math.min(Math.max(wait_seconds, 0), 300) * 1000;
   // A sign-in page: wait until the user is through it, then carry on.
@@ -413,6 +422,7 @@ async function webOpen({ url, wait_seconds = 0 }) {
     const t0 = Date.now();
     while (Date.now() - t0 < waitMs && (await detectChallenge(p))) await sleep(1000);
     if (!(await detectChallenge(p))) {
+      await clearRestriction(p.url());
       await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
       await setWindowState(p, 'minimized').catch(() => {});
       return text(`The bot check was passed; the tab now shows ${p.url()}. Call web_read without a url to read it. The clearance cookie stays in the bridge profile for later reads.`);
@@ -457,6 +467,7 @@ async function webClick({ ref }) {
   await loc.evaluate((el) => el.closest('a') && el.closest('a').removeAttribute('target')).catch(() => {});
   const href = await loc.evaluate((el) => (el.closest('a') ? el.closest('a').href : null)).catch(() => null);
   if (href) assertAllowed(href);
+  await pace(p.url());
   const dl = await captureDownload(p, () => loc.click({ timeout: 10000 }), { startTimeoutMs: 2500 });
   if (dl.triggerError) throw dl.triggerError;
   if (dl.started) {
@@ -542,6 +553,7 @@ async function webType({ ref, text: value, submit = false }) {
     }
   }
   if (submit) {
+    await pace(p.url());
     await loc.press('Enter');
     await sleep(500);
     await afterAction(p);

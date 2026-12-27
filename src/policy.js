@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
-import { STATE_FILE } from './config.js';
+import path from 'node:path';
+import { PACE_FILE, STATE_FILE } from './config.js';
 
 // ---------------------------------------------------------------------------
 // Blocked sources: pirate libraries, and Google Scholar and SSRN, whose terms
@@ -159,14 +160,108 @@ export function normalizeTarget(input) {
 // bridge works one item at a time at a human pace, with an hourly cap.
 // ---------------------------------------------------------------------------
 
-const lastHit = new Map();
+// A site that shows a bot check is telling us to slow down: visits to it are
+// spaced further apart for a while. A site that restricts access outright is
+// left alone until the restriction is likely to be over.
+const SLOW_GAP_MS = 15_000;
+const SLOW_FOR_MS = 30 * 60_000;
+const BLOCKED_FOR_MS = 60 * 60_000;
+const PACE_KEEP_MS = 24 * 3600_000;
 
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Read, change and write the shared file as one step. The lock is a folder,
+// which only one process can create; a lock left by a dead process is removed.
+async function updatePace(change) {
+  const lock = PACE_FILE + '.lock';
+  fs.mkdirSync(path.dirname(PACE_FILE), { recursive: true });
+  let held = false;
+  const t0 = Date.now();
+  while (!held && Date.now() - t0 < 3000) {
+    try {
+      fs.mkdirSync(lock);
+      held = true;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmdirSync(lock);
+      } catch {}
+      await wait(20 + Math.random() * 30);
+    }
+  }
+  try {
+    let hosts = {};
+    try {
+      hosts = JSON.parse(fs.readFileSync(PACE_FILE, 'utf8')) || {};
+    } catch {}
+    const result = change(hosts);
+    const old = Date.now() - PACE_KEEP_MS;
+    for (const [h, v] of Object.entries(hosts)) if (!((v.last || 0) > old)) delete hosts[h];
+    fs.writeFileSync(PACE_FILE, JSON.stringify(hosts));
+    return result;
+  } finally {
+    if (held) {
+      try {
+        fs.rmdirSync(lock);
+      } catch {}
+    }
+  }
+}
+
+const hostOf = (url) => {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) ? u.hostname : null;
+  } catch {
+    return null;
+  }
+};
+
+// Take the next free moment for this site and wait for it. The moment is
+// booked before the wait, so calls made at the same time, also from other
+// agent sessions, queue up instead of going out together.
 export async function pace(url) {
-  const host = new URL(url).hostname;
-  const gap = isPublisherHost(url) ? 4000 : 1500;
-  const wait = (lastHit.get(host) || 0) + gap - Date.now();
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastHit.set(host, Date.now());
+  const host = hostOf(url);
+  if (!host) return;
+  const base = isPublisherHost(url) ? 4000 : 1500;
+  const slot = await updatePace((hosts) => {
+    const now = Date.now();
+    const h = hosts[host] || {};
+    if (h.blockedUntil > now) return { blockedUntil: h.blockedUntil };
+    const gap = h.slowUntil > now ? Math.max(base, SLOW_GAP_MS) : base;
+    const at = Math.max(now, (h.last || 0) + gap);
+    hosts[host] = { ...h, last: at };
+    return { at };
+  });
+  if (slot.blockedUntil) {
+    const minutes = Math.ceil((slot.blockedUntil - Date.now()) / 60_000);
+    throw new Error(
+      `${host} has restricted access from this computer (too many or too fast visits). The bridge leaves it alone for another ${minutes} min. ` +
+        'Do not look for a way around it: use open sources, or ask the user to open the page in their own browser. If the site works again for the user, web_open clears this.'
+    );
+  }
+  const ms = slot.at - Date.now();
+  if (ms > 0) await wait(ms);
+}
+
+// kind: 'blocked' (access restricted, nothing to click) or any other bot check.
+export async function noteBotCheck(url, kind) {
+  const host = hostOf(url);
+  if (!host) return;
+  await updatePace((hosts) => {
+    const now = Date.now();
+    const h = { last: now, ...hosts[host], slowUntil: now + SLOW_FOR_MS };
+    if (kind === 'blocked') h.blockedUntil = now + BLOCKED_FOR_MS;
+    hosts[host] = h;
+  });
+}
+
+// The site shows its normal page again.
+export async function clearRestriction(url) {
+  const host = hostOf(url);
+  if (!host) return;
+  await updatePace((hosts) => {
+    if (hosts[host]) delete hosts[host].blockedUntil;
+  });
 }
 
 export const DOWNLOAD_CAP_PER_HOST_HOUR = Number(process.env.WEB_BRIDGE_HOST_CAP || 20);

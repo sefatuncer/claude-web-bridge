@@ -16,6 +16,8 @@ export const PAGES_DIR = path.join(DATA_DIR, 'pages');
 export const STAGING_DIR = path.join(DATA_DIR, 'downloads-staging');
 export const LOG_FILE = path.join(DATA_DIR, 'logs', 'bridge.log');
 export const STATE_FILE = path.join(DATA_DIR, 'state.json');
+// When each site was last visited, shared by all bridge processes.
+export const PACE_FILE = path.join(DATA_DIR, 'pace.json');
 // One small file per bridge process, so the processes that share the browser
 // know whether any of them is still using it.
 export const ACTIVITY_DIR = path.join(DATA_DIR, 'activity');

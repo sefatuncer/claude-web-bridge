@@ -40,7 +40,11 @@ export function metricSnippets(text) {
 }
 
 async function pageText(p, url, challengeWaitMs = 12000) {
-  await pace(url);
+  try {
+    await pace(url);
+  } catch {
+    return { challenge: true, finalUrl: url, text: '' }; // the site restricts access for now
+  }
   const nav = await navigate(p, url, { challengeWaitMs });
   if (nav.challenge) return { challenge: true, finalUrl: nav.finalUrl, text: '' };
   const text = await p.evaluate(() => (document.body ? document.body.innerText : ''));
