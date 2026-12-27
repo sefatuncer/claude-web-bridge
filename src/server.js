@@ -27,6 +27,7 @@ import { log } from './log.js';
 import { askAI, generateImage } from './ask.js';
 import { askChatGPTWeb } from './chatgpt-web.js';
 import { zenodoDeposit, osfProject, osfRegister } from './deposit.js';
+import { setFiles } from './upload.js';
 
 const cache = new Map();
 
@@ -495,7 +496,7 @@ async function webUpload({ files, ref }) {
   }
   const isInput = await loc.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file');
   if (isInput) {
-    await loc.setInputFiles(list, { timeout: 120000 });
+    await setFiles(p, loc, list, bytes);
   } else {
     // A button that opens the file dialog: the bridge answers the dialog.
     let chooser;
@@ -504,7 +505,7 @@ async function webUpload({ files, ref }) {
     } catch (e) {
       throw new Error(`The click on ref ${ref} did not open a file dialog. Call web_snapshot and use the "file upload" field or the button that opens the dialog. (${String(e.message).split('\n')[0]})`);
     }
-    await chooser.setFiles(list, { timeout: 120000 });
+    await setFiles(p, chooser.element(), list, bytes);
   }
   await settle(p, { maxMs: 10000, quietMs: 1500 });
   const host = new URL(p.url()).hostname;
